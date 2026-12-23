@@ -53,7 +53,7 @@ function workoutText(w, profile) {
   const scale = (v) => (v == null ? SD : `${v}/10`);
   L.push(`Energía: ${scale(w.energy)} · Fatiga: ${scale(w.fatigue)} · Molestia hombro: ${scale(w.shoulder_pain)}`);
   if (w.discomfort) L.push(`Molestias: ${w.discomfort}`);
-  if (w.notes) L.push(`Notas: ${w.notes}`);
+  if (w.notes) { L.push(""); L.push("Notas (texto libre):"); L.push(w.notes); }
   if (profile) {
     L.push('');
     L.push(contextLine(profile));

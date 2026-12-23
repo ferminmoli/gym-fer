@@ -171,6 +171,7 @@ const RULES = {
   bodyweight: 'weight_mode "bodyweight": weight_kg es el lastre agregado (0 o null = solo peso corporal); el volumen solo suma el lastre.',
   assisted: 'weight_mode "assisted": weight_kg es la asistencia de la máquina (más asistencia = más fácil); no suma volumen.',
   volume: 'Volumen = peso × reps de series efectivas realizadas. Calentamientos, series omitidas y sesiones no finalizadas no cuentan.',
+  notes: 'notes de cada entrenamiento es texto libre escrito o dictado por Fermín, sin interpretar: puede mencionar ejercicios extra, cambios de peso o sensaciones que no están en las series. Leelo como contexto; los números estructurados no se modifican por las notas.',
   planned_vs_actual: 'Cada serie trae "planned" (lo planificado) y "actual" (lo realizado). "status": done | skipped.',
 };
 

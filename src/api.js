@@ -28,6 +28,15 @@ function optNum(v, { min = 0, max = 100000, integer = false, field = 'valor' } =
   if (!Number.isFinite(n) || n < min || n > max) fail(400, `${field} inválido`);
   return integer ? Math.round(n) : Math.round(n * 100) / 100;
 }
+// Notas libres del entrenamiento: se guardan tal cual (saltos de línea incluidos). Solo se normaliza \r\n y el espacio final.
+const NOTES_MAX = 20000;
+function notesText(v) {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  const t = String(v).replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+  if (t.length > NOTES_MAX) fail(400, `Las notas superan los ${NOTES_MAX} caracteres`);
+  return t.trim() ? t : null;
+}
 const optText = (v, max = 2000) => (v === undefined ? undefined : v === null ? null : String(v).slice(0, max).trim() || null);
 
 function buildUpdate(table, id, fields) {
@@ -324,11 +333,19 @@ router.patch('/workouts/:id', (req, res) => {
     fatigue: scaleOf(b.fatigue, 'fatiga'),
     shoulder_pain: scaleOf(b.shoulder_pain, 'molestia de hombro'),
     discomfort: optText(b.discomfort),
-    notes: optText(b.notes, 5000),
+    notes: notesText(b.notes),
     updated_at: now(),
   };
   buildUpdate('workouts', id, f);
   res.json(loadWorkout(id));
+});
+
+// Notas: se pueden escribir en cualquier momento (en curso o finalizado). No tocan series ni estadísticas.
+router.put('/workouts/:id/notes', (req, res) => {
+  const id = int(req.params.id);
+  const b = req.body || {};
+  if (!('notes' in b)) fail(400, 'Falta "notes"');
+  res.json(W.setNotes(id, notesText(b.notes)));
 });
 
 // Finalizar: confirma todas las series no omitidas. Controles opcionales.
@@ -340,7 +357,8 @@ router.post('/workouts/:id/finish', (req, res) => {
     fatigue: scaleOf(b.fatigue, 'fatiga', 1),
     shoulder_pain: scaleOf(b.shoulder_pain, 'molestia de hombro'),
     discomfort: optText(b.discomfort) ?? null,
-    notes: optText(b.notes, 5000) ?? null,
+    // Sin "notes" en el cuerpo se conservan las notas escritas durante el entrenamiento.
+    notes: notesText(b.notes),
   });
   const full = loadWorkout(id);
   full.prs = calc.prsInWorkout(db, full);

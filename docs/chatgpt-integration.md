@@ -145,4 +145,5 @@ Cada entrenamiento exportado trae, por serie:
 - `origin` del ejercicio: `plan`, `routine`, `extra` (agregado en el momento) o `historical`.
 - Volumen = peso × reps de series efectivas realizadas. Mancuernas ×2. Peso corporal: solo lastre. Asistido, tiempo, reps, banda y sin peso: no suman.
 - Solo cuentan entrenamientos **finalizados**. Una sesión abandonada no deja datos.
+- `notes` de cada entrenamiento: texto libre que Fermín escribe o dicta durante o después de la sesión (saltos de línea incluidos). Puede contar extras, cambios de peso o sensaciones que **no** están en las series. La app no lo interpreta: tomalo como contexto y, si algo no coincide con los números, preguntá antes de suponer.
 - Fechas en hora argentina (`America/Argentina/Buenos_Aires`).

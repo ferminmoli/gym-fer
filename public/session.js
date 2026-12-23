@@ -59,7 +59,7 @@ async function renderWorkout(id, mode) {
     return;
   }
   if (mode === 'live' && w.status !== 'active') { location.hash = `#/history/${w.id}`; return; }
-  S.wk = w;
+  S.wk = Notes.seen(w);
   S.wkMode = mode;
   applyPendingToState();
   drawWorkout();
@@ -142,11 +142,12 @@ function drawWorkout() {
       <div class="row"><label class="field grow"><span>Fecha y hora</span><input class="input" type="datetime-local" data-wf="started_at" value="${toLocalInput(w.started_at)}"></label>
       <label class="field" style="width:110px"><span>Duración (min)</span><input class="input" inputmode="numeric" data-wf="duration_min" value="${w.duration_sec != null ? Math.round(w.duration_sec / 60) : ''}" placeholder="s/d"></label></div>
       ${feedbackFields(w)}
+      ${notesField(w.id)}
       <button type="button" class="btn primary block" style="margin-top:14px" data-a="save-meta">Guardar datos del entrenamiento</button></div>`;
   app.innerHTML = `${head}${editMeta}
     <div class="exlist">${w.exercises.map(exerciseCardHtml).join('') || '<div class="empty">Agregá un ejercicio para empezar.</div>'}</div>
     <button type="button" class="btn block" data-a="add-ex">${ICON.plus} Agregar ejercicio extra</button>
-    ${live ? `<div class="finish-bar"><button type="button" class="btn" data-a="add-ex" aria-label="Agregar ejercicio extra">${ICON.plus} Extra</button><button type="button" class="btn primary grow" data-a="finish">Finalizar entrenamiento</button></div>` : ''}`;
+    ${live ? `<div class="finish-bar">${notesFabHtml(w.id)}<button type="button" class="btn extra-btn" data-a="add-ex" aria-label="Agregar ejercicio extra">${ICON.plus}<span class="wide-only"> Extra</span></button><button type="button" class="btn primary grow" data-a="finish" aria-label="Finalizar entrenamiento">Finalizar<span class="wide-only"> entrenamiento</span></button></div>` : ''}`;
   document.body.classList.toggle('has-finish', live);
 }
 
@@ -158,7 +159,7 @@ function redrawCard(ei) {
 }
 
 async function reloadWorkout(fresh) {
-  S.wk = fresh || (await GET(`/api/workouts/${S.wk.id}`));
+  S.wk = Notes.seen(fresh || (await GET(`/api/workouts/${S.wk.id}`)));
   applyPendingToState();
   const y = window.scrollY;
   drawWorkout();
@@ -346,7 +347,7 @@ function wkMenu() {
     { label: 'Renombrar', run: () => textSheet('Nombre del entrenamiento', w.name, async (v) => reloadWorkout(await PATCH(`/api/workouts/${w.id}`, { name: v }))) },
     { label: 'Copiar en texto', run: async () => { await Q.flush(); copyText((await GET(`/api/workouts/${w.id}/text`)).text); } },
     { label: 'Ir al inicio (sigue en curso)', run: () => (location.hash = '#/') },
-    { label: 'Abandonar entrenamiento', danger: true, run: () => confirmSheet('¿Abandonar este entrenamiento? No se registra nada y el entrenamiento del plan sigue pendiente.', 'Abandonar', async () => { Q.pending = {}; Q.persist(); Rest.stop(); await DEL(`/api/workouts/${w.id}`); toast('Entrenamiento abandonado. Sigue pendiente.'); location.hash = '#/'; }) },
+    { label: 'Abandonar entrenamiento', danger: true, run: () => confirmSheet(`¿Abandonar este entrenamiento? No se registra nada${Notes.has(w.id) ? ', se descartan sus notas' : ''} y el entrenamiento del plan sigue pendiente.`, 'Abandonar', async () => { Q.pending = {}; Q.persist(); Rest.stop(); await DEL(`/api/workouts/${w.id}`); Notes.drop(w.id); toast('Entrenamiento abandonado. Sigue pendiente.'); location.hash = '#/'; }) },
   ], { title: w.name });
 }
 
@@ -354,10 +355,11 @@ function wkMenu() {
 async function finishSheet() {
   await Q.flush();
   if (Object.keys(Q.pending).length) return toast('Hay cambios sin guardar. Revisá la conexión.', { error: true });
-  const w = await GET(`/api/workouts/${S.wk.id}`);
+  const w = Notes.seen(await GET(`/api/workouts/${S.wk.id}`));
   S.wk = w;
   applyPendingToState();
   const p = w.preview;
+  const noteNow = Notes.text(w.id).trim();
   const dur = Math.round((Date.now() - new Date(w.started_at)) / 60000);
   const changes = w.changes || [];
   const sheet = openSheet(`<h2>Finalizar entrenamiento</h2>
@@ -371,9 +373,11 @@ async function finishSheet() {
     </div>
     ${p.sets_done === 0 ? '<p class="warn small">No queda ninguna serie como realizada.</p>' : ''}
     ${changes.length ? `<details class="changes" ${changes.length <= 4 ? 'open' : ''}><summary>${changes.length} ${changes.length === 1 ? 'cambio' : 'cambios'} respecto al plan</summary><ul class="plain">${changes.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></details>` : '<p class="small muted">Sin cambios respecto al plan.</p>'}
+    ${noteNow ? `<div class="notes-preview"><b>${ICON_NOTE} Tus notas</b><div class="notes-text clamp">${esc(noteNow)}</div><button type="button" class="linkbtn small" data-a="notes-focus" data-id="${w.id}">Ver o editar abajo</button></div>` : ''}
     <button type="button" class="btn primary block lg" id="ok" style="margin-top:12px">Finalizar</button>
     <h3 style="margin-top:20px">¿Cómo te sentiste? <span class="muted small">(opcional)</span></h3>
     ${feedbackFields(w)}
+    ${notesField(w.id)}
     <button type="button" class="btn primary block lg" id="ok2" style="margin-top:14px">Finalizar con estos datos</button>
     <button type="button" class="btn block" style="margin-top:10px" data-a="close-sheet">Seguir entrenando</button>`);
   const go = async (btn) => {
@@ -381,6 +385,7 @@ async function finishSheet() {
     go.busy = true;
     $$('#ok,#ok2', sheet).forEach((b) => (b.disabled = true));
     try {
+      await Notes.send(S.wk.id); // si no hay señal, quedan en el teléfono y se envían después
       const done = await POST(`/api/workouts/${S.wk.id}/finish`, readFeedback(sheet));
       sessionStorage.setItem(`prs.${done.id}`, JSON.stringify(done.prs || []));
       Rest.stop();
@@ -400,6 +405,7 @@ async function finishSheet() {
 // ---------- Resumen ----------
 async function renderSummary(id) {
   const [w, home] = await Promise.all([GET(`/api/workouts/${id}`), GET('/api/home')]);
+  Notes.seen(w);
   const m = w.metrics;
   const prs = JSON.parse(sessionStorage.getItem(`prs.${id}`) || '[]');
   const changes = w.changes || [];
@@ -415,6 +421,7 @@ async function renderSummary(id) {
     </div>
     <h2>Cambios respecto al plan</h2>
     ${changes.length ? `<div class="card"><ul class="plain">${changes.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : '<div class="card muted">Todo según lo planificado.</div>'}
+    <div style="margin-top:14px">${notesCardHtml(w.id)}</div>
     ${prs.length ? `<h2>Récords nuevos</h2><div class="card">${prs.map((p) => `<div class="pr-row"><span>${esc(p.name)}<div class="small muted">${esc(p.type)}</div></span><b class="accent">${nf(p.value)} kg <span class="small muted">(antes ${nf(p.previous)})</span></b></div>`).join('')}</div>` : ''}
     ${next ? `<h2>Próximo</h2><a class="list-item round" href="#/pw/${next.id}"><div class="grow"><h3>${esc(next.name)}</h3><div class="small muted">Semana ${next.week} · Día ${next.day} · ${next.counts.exercises} ejercicios · ${next.counts.sets} series</div></div><span class="muted">›</span></a>` : ''}
     <button type="button" class="btn primary block lg" style="margin-top:16px" data-a="copy-workout" data-id="${w.id}">${ICON.copy} Copiar para ChatGPT</button>

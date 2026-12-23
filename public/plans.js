@@ -433,6 +433,7 @@ function aiQuery(kind, weeksOverride) {
 async function aiLoad(kind, weeks) {
   const qs = aiQuery(kind, weeks);
   $('#ai-status').textContent = 'Generando…';
+  await Notes.flushAll();
   const data = await GET(`/api/ai/export?${qs}`);
   const text = JSON.stringify(data, null, 1);
   $('#ai-output').value = text;

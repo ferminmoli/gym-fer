@@ -445,10 +445,10 @@ async function renderHome() {
       <div class="eyebrow lime">${doneToday ? 'Próximo (no hace falta hoy)' : 'Próximo entrenamiento'}</div>
       <h2>Día ${next.day} — ${esc(next.name)}</h2>
       <div class="muted small">Semana ${next.week} · ${pwLine(next)}${next.suggested_date ? ` · sugerido ${fmtDate(next.suggested_date)}${late ? ' (pendiente)' : ''}` : ''}</div>
-      <div class="chips">${next.exercises.slice(0, 5).map((e) => `<span class="chip">${esc(e.name)}</span>`).join('')}${next.exercises.length > 5 ? `<span class="chip">+${next.exercises.length - 5}</span>` : ''}</div>
       ${plan.paused ? '<p class="warn small">Plan en pausa. Podés entrenar igual o reanudarlo desde el plan.</p>' : ''}
       <button type="button" class="btn primary block lg" style="margin-top:14px" data-a="start-pw" data-id="${next.id}">Comenzar entrenamiento</button>
-      <div class="btn-row"><a class="btn sm" href="#/pw/${next.id}">Ver entrenamiento</a><button type="button" class="btn sm" data-a="start" data-id="">Entrenamiento libre</button></div></section>`;
+      <div class="btn-row"><a class="btn sm" href="#/pw/${next.id}">Ver entrenamiento</a><button type="button" class="btn sm" data-a="start" data-id="">Entrenamiento libre</button></div>
+      <div class="chips" style="margin-top:12px">${next.exercises.slice(0, 5).map((e) => `<span class="chip">${esc(e.name)}</span>`).join('')}${next.exercises.length > 5 ? `<span class="chip">+${next.exercises.length - 5}</span>` : ''}</div></section>`;
   } else if (plan) {
     hero = `<section class="hero"><div class="eyebrow lime">Plan al día</div><h2>No quedan entrenamientos pendientes</h2>
       <p class="muted">Importá o creá el próximo plan.</p><div class="btn-row"><a class="btn primary" href="#/plans/import">Importar plan</a><button type="button" class="btn" data-a="start" data-id="">Entrenamiento libre</button></div></section>`;
@@ -493,8 +493,9 @@ function workoutListItem(w) {
   if (m.volume) bits.push(bigKg(m.volume));
   if (m.duration_sec) bits.push(dur(m.duration_sec));
   const tag = w.plan ? `S${w.plan.week} · D${w.plan.day} · ` : '';
+  const noteMark = (w.notes || '').trim() ? ` <span class="note-mark" role="img" aria-label="con notas" title="Tiene notas">${ICON_NOTE}</span>` : '';
   return `<a class="list-item" href="#/history/${w.id}"><div class="badge-date"><span>${WD_SHORT[d.getDay()]}</span><b>${d.getDate()}</b></div>
-    <div class="grow"><h3>${esc(w.name)}${w.status === 'active' ? ' <span class="chip lime">en curso</span>' : ''}</h3><div class="small muted">${esc(tag + bits.join(' · '))}</div></div><span class="muted">›</span></a>`;
+    <div class="grow"><h3>${esc(w.name)}${noteMark}${w.status === 'active' ? ' <span class="chip lime">en curso</span>' : ''}</h3><div class="small muted">${esc(tag + bits.join(' · '))}</div></div><span class="muted">›</span></a>`;
 }
 
 // Comenzar: no registra nada como realizado. Solo crea la sesión con lo planificado.
@@ -649,7 +650,6 @@ function feedbackFields(w) {
     <div class="field"><span>Fatiga (1 = fresco, 10 = destruido)</span></div>${scaleHtml('fatigue', w.fatigue, 1, false, 'Fatiga')}
     <div class="field"><span>Molestia de hombro derecho (0 = nada, 10 = máxima)</span></div>${scaleHtml('shoulder_pain', w.shoulder_pain, 0, true, 'Molestia de hombro')}
     <label class="field"><span>Otras molestias</span><input class="input" data-fb="discomfort" value="${esc(w.discomfort || '')}" placeholder="Ej.: rodilla, codo…"></label>
-    <label class="field"><span>Observaciones generales</span><textarea class="input" data-fb="notes" placeholder="Cómo te sentiste, ajustes para la próxima…">${esc(w.notes || '')}</textarea></label>
     <p class="small muted">Todo opcional. Tocá de nuevo un número para dejarlo sin registrar.</p>`;
 }
 function readFeedback(root) {
@@ -702,7 +702,7 @@ async function renderHistory() {
 }
 
 async function renderDetail(id) {
-  const w = await GET(`/api/workouts/${id}`);
+  const w = Notes.seen(await GET(`/api/workouts/${id}`));
   const m = w.metrics;
   const scale = (v) => (v == null ? 's/d' : `${v}/10`);
   app.innerHTML = `<div class="top"><a class="icon-btn" href="#/history" aria-label="Volver al historial">${ICON.back}</a>
@@ -715,12 +715,12 @@ async function renderDetail(id) {
       <div class="stat"><b>${dur(m.duration_sec)}</b><span>Duración</span></div>
       <div class="stat"><b>${statKg(m.volume)}</b><span>Volumen</span></div>
       <div class="stat"><b>${w.status === 'done' ? m.sets_done : '—'}</b><span>Series realizadas${m.sets_skipped && w.status === 'done' ? ` · ${m.sets_skipped} omitidas` : ''}</span></div></div>
+    <div style="margin-top:12px">${notesCardHtml(w.id)}</div>
     ${w.changes && w.changes.length ? `<h2>Cambios respecto al plan</h2><div class="card"><ul class="plain">${w.changes.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : ''}
     <div class="card" style="margin-top:12px"><div class="row between"><span class="muted">Energía</span><b>${scale(w.energy)}</b></div>
       <div class="row between" style="margin-top:6px"><span class="muted">Fatiga</span><b>${scale(w.fatigue)}</b></div>
       <div class="row between" style="margin-top:6px"><span class="muted">Molestia hombro</span><b class="${w.shoulder_pain >= 5 ? 'warn' : ''}">${scale(w.shoulder_pain)}</b></div>
       ${w.discomfort ? `<div style="margin-top:10px"><span class="muted small">Molestias</span><div>${esc(w.discomfort)}</div></div>` : ''}
-      ${w.notes ? `<div style="margin-top:10px"><span class="muted small">Notas</span><div style="white-space:pre-wrap">${esc(w.notes)}</div></div>` : ''}
       ${m.unknown_sets ? `<div class="small muted" style="margin-top:10px">${m.unknown_sets} series sin peso ni reps registrados (s/d).</div>` : ''}</div>
     <h2>Ejercicios</h2>${detailExercises(w) || '<div class="empty">Sin ejercicios</div>'}
     <div class="btn-row"><a class="btn" href="#/edit/${w.id}">Editar</a><button type="button" class="btn primary" data-a="copy-workout" data-id="${w.id}">${ICON.copy} Copiar</button></div>`;
@@ -969,8 +969,8 @@ const actions = {
 
   'rest-add': (el) => Rest.add(+el.dataset.d),
   'rest-stop': () => Rest.stop(),
-  'copy-workout': async (el) => { const { text } = await GET(`/api/workouts/${el.dataset.id}/text`); shareOrCopy(text, 'Entrenamiento'); },
-  'copy-week': async () => { const { text } = await GET(`/api/export/week-text?date=${todayStr()}`); shareOrCopy(text, 'Semana'); },
+  'copy-workout': async (el) => { await Notes.flushAll(); const { text } = await GET(`/api/workouts/${el.dataset.id}/text`); shareOrCopy(text, 'Entrenamiento'); },
+  'copy-week': async () => { await Notes.flushAll(); const { text } = await GET(`/api/export/week-text?date=${todayStr()}`); shareOrCopy(text, 'Semana'); },
   'copy-format': () => copyText(S.formatText || ''),
   'open-w': (el) => (location.hash = `#/history/${el.dataset.id}`),
   month: (el) => {
@@ -984,7 +984,7 @@ const actions = {
     menu([
       { label: 'Editar entrenamiento', run: () => (location.hash = `#/edit/${id}`) },
       { label: 'Copiar en texto', run: async () => copyText((await GET(`/api/workouts/${id}/text`)).text) },
-      { label: 'Eliminar entrenamiento', danger: true, run: () => confirmSheet('¿Eliminar este entrenamiento del historial? No se puede deshacer. Si era de un plan, vuelve a quedar pendiente.', 'Eliminar', async () => { await DEL(`/api/workouts/${id}`); toast('Eliminado'); location.hash = '#/history'; }) },
+      { label: 'Eliminar entrenamiento', danger: true, run: () => confirmSheet('¿Eliminar este entrenamiento del historial? No se puede deshacer. Si era de un plan, vuelve a quedar pendiente.', 'Eliminar', async () => { await DEL(`/api/workouts/${id}`); Notes.drop(id); toast('Eliminado'); location.hash = '#/history'; }) },
     ]);
   },
   go: (el) => (location.hash = el.dataset.to),
@@ -1076,6 +1076,7 @@ document.addEventListener('DOMContentLoaded', async function boot() {
     $('#nav').classList.remove('hidden');
     document.body.classList.remove('no-nav');
     Q.flush();
+    Notes.flushAll();
     Rest.tick();
     // Si hay un entrenamiento en curso y abrís la app, te lleva directo.
     if (!location.hash || location.hash === '#/') {

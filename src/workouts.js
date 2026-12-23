@@ -185,9 +185,10 @@ function finishWorkout(id, feedback) {
         AND workout_exercise_id IN (SELECT id FROM workout_exercises WHERE workout_id = ?)`).run(id, id);
     const changes = db
       .prepare(`UPDATE workouts SET status = 'done', ended_at = ?, duration_sec = ?, energy = ?, fatigue = ?, shoulder_pain = ?,
-          discomfort = ?, notes = ?, updated_at = ? WHERE id = ? AND status = 'active'`)
-      .run(ended, duration, feedback.energy ?? null, feedback.fatigue ?? null, feedback.shoulder_pain ?? null, feedback.discomfort ?? null, feedback.notes ?? null, ended, id).changes;
+          discomfort = ?, updated_at = ? WHERE id = ? AND status = 'active'`)
+      .run(ended, duration, feedback.energy ?? null, feedback.fatigue ?? null, feedback.shoulder_pain ?? null, feedback.discomfort ?? null, ended, id).changes;
     if (!changes) fail(409, 'Este entrenamiento ya fue finalizado');
+    if (feedback.notes !== undefined) db.prepare('UPDATE workouts SET notes = ? WHERE id = ?').run(feedback.notes, id);
     if (w.plan_workout_id) {
       db.prepare("UPDATE plan_workouts SET status = 'done', workout_id = ?, completed_at = ?, skipped_at = NULL, skip_reason = NULL, updated_at = ? WHERE id = ?")
         .run(id, ended, ended, w.plan_workout_id);
@@ -305,7 +306,15 @@ function setOwner(setId) {
   return s;
 }
 
+// Notas libres: texto tal cual lo escribió (o dictó) Fermín. No se interpreta ni toca series o estadísticas.
+function setNotes(id, notes) {
+  const ts = now();
+  const changes = db.prepare('UPDATE workouts SET notes = ?, updated_at = ? WHERE id = ?').run(notes, ts, id).changes;
+  if (!changes) fail(404, 'Entrenamiento inexistente');
+  return { id, notes, updated_at: ts };
+}
+
 module.exports = {
-  HAS_VALUE, previousFor, loadWorkout, workoutChanges, activeWorkoutId, startWorkout, finishWorkout, deleteWorkout,
+  setNotes, HAS_VALUE, previousFor, loadWorkout, workoutChanges, activeWorkoutId, startWorkout, finishWorkout, deleteWorkout,
   setExerciseSkipped, restoreExercise, replaceExercise, addExtraExercise, addSet, setOwner, weOwner, touch,
 };
