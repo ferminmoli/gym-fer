@@ -1,0 +1,19 @@
+{
+  "name": "gym-fer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Registro personal de entrenamientos de gimnasio",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "APP_PASSWORD=gymdev DATA_DIR=./data PORT=3911 node src/server.js",
+    "icons": "node scripts/make-icons.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.4.1",
+    "chart.js": "^4.5.0",
+    "express": "^5.1.0"
+  }
+}
