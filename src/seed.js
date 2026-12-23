@@ -2,6 +2,7 @@
 // Seeds idempotentes. Cada bloque corre una única vez (marca en la tabla meta)
 // y nunca sobrescribe datos existentes: solo inserta si todavía no se sembró.
 const { db } = require('./db');
+const { ensureSlugs } = require('./catalog');
 
 // [nombre, grupo, tracking, por mancuerna, precaución hombro]
 // tracking: weight (peso externo), bodyweight (peso corporal, lastre opcional),
@@ -273,6 +274,24 @@ function runSeeds() {
       });
     }
   });
+
+  // Perfil deportivo ampliado: solo completa campos vacíos, nunca pisa lo editado.
+  once('seed.profile.v2', () => {
+    db.prepare(`UPDATE profile SET
+        reference_weight_kg = COALESCE(reference_weight_kg, 72),
+        fasted = COALESCE(fasted, 1),
+        preferences = COALESCE(preferences, 'Evitar sentadillas'),
+        height_cm = COALESCE(height_cm, 180),
+        goal = COALESCE(goal, 'Fuerza e hipertrofia'),
+        frequency_per_week = COALESCE(frequency_per_week, 3),
+        session_minutes = COALESCE(session_minutes, '50-60'),
+        complementary = COALESCE(complementary, 'Tenis'),
+        schedule = COALESCE(schedule, 'Mañana')
+      WHERE id = 1`).run();
+  });
+
+  // Ejercicios sin slug (seeds o altas viejas): se completan con uno estable.
+  ensureSlugs(db);
 }
 
 module.exports = { runSeeds, MUSCLE_GROUPS };

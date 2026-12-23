@@ -1,7 +1,7 @@
 // Service worker mínimo: app instalable y shell disponible sin señal.
 // Estáticos: red primero, caché como respaldo. La API nunca se cachea.
-const CACHE = 'gym-fer-v1';
-const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/icons/icon-192.png', '/vendor/chart.umd.js?v=4.5'];
+const CACHE = 'gym-fer-v2';
+const SHELL = ['/', '/index.html', '/app.css?v=2', '/app.js?v=2', '/session.js?v=2', '/plans.js?v=2', '/manifest.webmanifest', '/icons/icon-192.png', '/vendor/chart.umd.js?v=4.5'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => {}));

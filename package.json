@@ -8,6 +8,7 @@
   "engines": { "node": ">=20" },
   "scripts": {
     "start": "node src/server.js",
+    "test": "node --test 'test/*.test.js'",
     "dev": "APP_PASSWORD=gymdev DATA_DIR=./data PORT=3911 node src/server.js",
     "icons": "node scripts/make-icons.js"
   },

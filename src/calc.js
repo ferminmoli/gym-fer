@@ -1,15 +1,31 @@
 'use strict';
-// Cálculos de métricas. Reglas:
+// Cálculos de métricas. Reglas (iguales para todo el historial):
+// - Solo cuentan entrenamientos finalizados (status = 'done') y series realizadas (done = 1).
+//   Las omitidas y las de sesiones en curso o abandonadas nunca suman.
 // - NULL es desconocido: no suma volumen, no cuenta como 0 en récords.
-// - Volumen = peso × reps de series efectivas completadas. Si el peso es por
-//   mancuerna, se multiplica por 2 (ambas mancuernas).
-// - Peso corporal: suma solo el lastre registrado. Asistido, tiempo y reps: sin volumen.
+// - Volumen = peso × reps de series efectivas (los calentamientos no suman).
+//   Peso por mancuerna: ×2 (ambas). Peso corporal: solo el lastre registrado.
+//   Asistido, tiempo, solo reps, banda y sin peso: no suman volumen.
+const { effectiveMode } = require('./catalog');
+const { weekRangeAR, weekIndexAR, dateAR, addDays, startOfDayAR } = require('./time');
 
 function setVolume(s, ex) {
   if (!s.done || s.kind !== 'working' || s.weight == null || s.reps == null) return 0;
-  if (ex.tracking === 'weight') return s.weight * s.reps * (ex.per_dumbbell ? 2 : 1);
-  if (ex.tracking === 'bodyweight') return s.weight * s.reps;
+  const mode = effectiveMode(ex);
+  if (mode === 'total' || mode === 'bodyweight') return s.weight * s.reps;
+  if (mode === 'per_dumbbell') return s.weight * s.reps * 2;
   return 0;
+}
+
+// Estado de una serie: done | skipped (finalizado) · planned | skipped (en curso).
+function setStatus(s, ex, w) {
+  if (w.status === 'done') return s.done ? 'done' : 'skipped';
+  return ex.skipped || s.skipped ? 'skipped' : 'planned';
+}
+// Una serie con plan está modificada si lo real difiere de lo planificado.
+function setModified(s) {
+  if (!s.has_plan) return false;
+  return s.weight !== s.planned_weight || s.reps !== s.planned_reps || s.duration_sec !== s.planned_duration_sec || (s.planned_kind && s.kind !== s.planned_kind);
 }
 
 const e1rm = (w, r) => (w != null && r != null && r > 0 && r <= 15 ? w * (1 + r / 30) : null);
@@ -17,28 +33,53 @@ const round1 = (n) => Math.round(n * 10) / 10;
 
 function workoutMetrics(w) {
   let total = 0, done = 0, working = 0, workingDone = 0, volume = 0, unknown = 0;
+  let skipped = 0, modified = 0, planned = 0, added = 0;
+  let exDone = 0, exSkipped = 0, exExtra = 0, exReplaced = 0;
   for (const ex of w.exercises) {
+    let exHasDone = false, exAllSkipped = ex.sets.length > 0;
+    if (ex.origin === 'extra') exExtra++;
+    if (ex.planned_exercise_id && ex.planned_exercise_id !== ex.exercise_id) exReplaced++;
     for (const s of ex.sets) {
+      const st = setStatus(s, ex, w);
       total++;
+      if (s.has_plan) planned++;
+      else if (ex.origin && ex.origin !== 'extra') added++;
       if (s.kind === 'working') working++;
-      if (s.done) {
+      if (st === 'skipped') skipped++;
+      else {
+        exAllSkipped = false;
+        if (setModified(s)) modified++;
+      }
+      if (st === 'done') {
         done++;
+        exHasDone = true;
         if (s.kind === 'working') workingDone++;
         if (s.weight == null && s.reps == null && s.duration_sec == null) unknown++;
       }
       volume += setVolume(s, ex);
     }
+    if (ex.skipped || (ex.sets.length && exAllSkipped)) exSkipped++;
+    if (w.status === 'done' ? exHasDone : !ex.skipped && !exAllSkipped) exDone++;
   }
   let duration = w.duration_sec;
   if (duration == null && w.status === 'active') duration = Math.round((Date.now() - new Date(w.started_at)) / 1000);
   return {
     sets_total: total,
     sets_done: done,
+    sets_skipped: skipped,
+    sets_planned: planned,
+    sets_added: added,
+    sets_modified: modified,
+    sets_expected: total - skipped,
     working_total: working,
     working_done: workingDone,
     volume: Math.round(volume),
     duration_sec: duration ?? null,
     exercises: w.exercises.length,
+    exercises_done: exDone,
+    exercises_skipped: exSkipped,
+    exercises_extra: exExtra,
+    exercises_replaced: exReplaced,
     unknown_sets: unknown,
     progress: total ? done / total : 0,
   };
@@ -46,8 +87,11 @@ function workoutMetrics(w) {
 
 function doneSetRows(db) {
   return db
-    .prepare(`SELECT w.id AS workout_id, w.started_at, w.duration_sec, we.id AS we_id, we.per_dumbbell, e.id AS exercise_id, e.name,
-        e.muscle_group, e.tracking, s.kind, s.weight, s.reps, s.duration_sec AS set_duration, s.done
+    .prepare(`SELECT w.id AS workout_id, w.started_at, w.duration_sec, w.energy, w.fatigue, w.shoulder_pain, w.plan_workout_id,
+        we.id AS we_id, we.per_dumbbell, we.weight_mode, we.origin, we.skipped AS we_skipped, we.planned_exercise_id,
+        e.id AS exercise_id, e.name, e.slug, e.muscle_group, e.tracking,
+        s.kind, s.weight, s.reps, s.duration_sec AS set_duration, s.done,
+        s.has_plan, s.planned_kind, s.planned_weight, s.planned_reps, s.planned_duration_sec
       FROM workouts w
       JOIN workout_exercises we ON we.workout_id = w.id
       JOIN exercises e ON e.id = we.exercise_id
@@ -57,17 +101,13 @@ function doneSetRows(db) {
     .all();
 }
 
+// Semana lunes-domingo en hora argentina.
 function weekRange(ref = new Date()) {
-  const start = new Date(ref);
-  start.setHours(0, 0, 0, 0);
-  const dow = (start.getDay() + 6) % 7; // lunes = 0
-  start.setDate(start.getDate() - dow);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 7);
+  const { start, end } = weekRangeAR(ref);
   return { start, end };
 }
 
-function weekSummary(db) {
+function weekSummary(db, target) {
   const { start, end } = weekRange();
   const profile = db.prepare('SELECT frequency_per_week FROM profile WHERE id = 1').get() || {};
   const workouts = db
@@ -78,14 +118,14 @@ function weekSummary(db) {
   for (const r of doneSetRows(db)) {
     if (!ids.has(r.workout_id)) continue;
     if (r.done && r.kind === 'working') sets++;
-    volume += setVolume({ ...r, duration_sec: r.set_duration }, r);
+    volume += setVolume(r, r);
   }
   const days = Array(7).fill(false);
-  workouts.forEach((w) => (days[(new Date(w.started_at).getDay() + 6) % 7] = true));
+  workouts.forEach((w) => (days[weekIndexAR(w.started_at)] = true));
   return {
     start: start.toISOString(),
     workouts: workouts.length,
-    target: profile.frequency_per_week || 3,
+    target: target || profile.frequency_per_week || 3,
     volume: Math.round(volume),
     working_sets: sets,
     minutes: Math.round(workouts.reduce((a, w) => a + (w.duration_sec || 0), 0) / 60),
@@ -95,20 +135,18 @@ function weekSummary(db) {
 
 function overview(db, _load, weeks) {
   const rows = doneSetRows(db);
-  const { start: thisWeek } = weekRange();
+  const thisWeekDate = dateAR(weekRange().start);
   const buckets = [];
   for (let i = weeks - 1; i >= 0; i--) {
-    const s = new Date(thisWeek);
-    s.setDate(s.getDate() - 7 * i);
-    buckets.push({ start: s, label: `${String(s.getDate()).padStart(2, '0')}/${String(s.getMonth() + 1).padStart(2, '0')}`, volume: 0, sets: 0, workouts: new Set() });
+    const d = addDays(thisWeekDate, -7 * i);
+    buckets.push({ start: startOfDayAR(d), label: `${d.slice(8, 10)}/${d.slice(5, 7)}`, volume: 0, sets: 0, workouts: new Set() });
   }
   const bucketOf = (iso) => {
     const t = new Date(iso);
     for (let i = buckets.length - 1; i >= 0; i--) if (t >= buckets[i].start) return i === buckets.length - 1 || t < buckets[i + 1].start ? buckets[i] : null;
     return null;
   };
-  const fourWeeksAgo = new Date(thisWeek);
-  fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 21);
+  const fourWeeksAgo = startOfDayAR(addDays(thisWeekDate, -21));
   const muscle = {};
   for (const r of rows) {
     const b = bucketOf(r.started_at);
@@ -160,7 +198,7 @@ function exerciseHistory(db, exerciseId) {
       top_weight: top ? top.weight : null,
       top_reps: top ? top.reps : null,
       e1rm: e1 ? round1(e1) : null,
-      volume: Math.round(s.sets.reduce((a, x) => a + setVolume(x, { tracking: ex.tracking, per_dumbbell: s.per_dumbbell }), 0)),
+      volume: Math.round(s.sets.reduce((a, x) => a + setVolume(x, x), 0)),
       max_reps: Math.max(0, ...valued.map((x) => x.reps || 0)) || null,
       max_duration: Math.max(0, ...valued.map((x) => x.set_duration || 0)) || null,
       sets: valued.map((x) => ({ kind: x.kind, weight: x.weight, reps: x.reps, duration_sec: x.set_duration })),
@@ -213,4 +251,4 @@ function prsInWorkout(db, w) {
   return out;
 }
 
-module.exports = { setVolume, e1rm, workoutMetrics, weekRange, weekSummary, overview, exerciseHistory, allPrs, prsInWorkout };
+module.exports = { setVolume, setStatus, setModified, doneSetRows, round1, e1rm, workoutMetrics, weekRange, weekSummary, overview, exerciseHistory, allPrs, prsInWorkout };

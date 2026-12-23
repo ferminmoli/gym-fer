@@ -6,7 +6,7 @@ const Database = require('better-sqlite3');
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'gym.db');
 
-fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+if (DB_PATH !== ':memory:') fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
@@ -141,23 +141,173 @@ const MIGRATIONS = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'planes de entrenamiento y ejecución por excepción',
+    foreignKeysOff: true,
+    run(db) {
+      // 1) Catálogo: slug estable y nuevos tipos de registro (band, none).
+      //    SQLite no permite cambiar un CHECK: se reconstruye la tabla con el
+      //    procedimiento oficial (crear nueva, copiar, borrar, renombrar) y
+      //    con foreign_keys desactivadas. Los ids se conservan.
+      db.exec(`
+        CREATE TABLE exercises_new (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          slug TEXT,
+          muscle_group TEXT NOT NULL,
+          tracking TEXT NOT NULL DEFAULT 'weight'
+            CHECK (tracking IN ('weight','bodyweight','assisted','time','reps','band','none')),
+          per_dumbbell INTEGER NOT NULL DEFAULT 0,
+          shoulder_caution INTEGER NOT NULL DEFAULT 0,
+          notes TEXT,
+          archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        INSERT INTO exercises_new (id, name, muscle_group, tracking, per_dumbbell, shoulder_caution, notes, archived, created_at)
+          SELECT id, name, muscle_group, tracking, per_dumbbell, shoulder_caution, notes, archived, created_at FROM exercises;
+        DROP TABLE exercises;
+        ALTER TABLE exercises_new RENAME TO exercises;
+      `);
+      const { slugify } = require('./util');
+      const used = new Set();
+      const upd = db.prepare('UPDATE exercises SET slug = ? WHERE id = ?');
+      for (const e of db.prepare('SELECT id, name FROM exercises ORDER BY id').all()) {
+        const base = slugify(e.name) || `ejercicio-${e.id}`;
+        let slug = base;
+        for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
+        used.add(slug);
+        upd.run(slug, e.id);
+      }
+      db.exec(`CREATE UNIQUE INDEX idx_exercises_slug ON exercises(slug);`);
+
+      // 2) Perfil deportivo ampliado.
+      db.exec(`
+        ALTER TABLE profile ADD COLUMN reference_weight_kg REAL;
+        ALTER TABLE profile ADD COLUMN fasted INTEGER;
+        ALTER TABLE profile ADD COLUMN preferences TEXT;
+      `);
+
+      // 3) Planes. Lo planificado vive acá; lo realizado, en workouts.
+      db.exec(`
+        CREATE TABLE training_plans (
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          goal TEXT,
+          start_date TEXT,
+          duration_weeks INTEGER,
+          sessions_per_week INTEGER,
+          status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','active','completed','archived')),
+          paused_at TEXT,
+          notes TEXT,
+          schema_version TEXT,
+          source TEXT NOT NULL DEFAULT 'manual',
+          import_hash TEXT,
+          activated_at TEXT,
+          completed_at TEXT,
+          archived_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE UNIQUE INDEX idx_one_active_plan ON training_plans(status) WHERE status = 'active';
+        CREATE UNIQUE INDEX idx_plan_import_hash ON training_plans(import_hash) WHERE import_hash IS NOT NULL;
+
+        CREATE TABLE plan_workouts (
+          id INTEGER PRIMARY KEY,
+          plan_id INTEGER NOT NULL REFERENCES training_plans(id) ON DELETE CASCADE,
+          week INTEGER NOT NULL,
+          day INTEGER NOT NULL,
+          position INTEGER NOT NULL,
+          name TEXT NOT NULL,
+          suggested_date TEXT,
+          estimated_minutes INTEGER,
+          notes TEXT,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','done','skipped','replaced')),
+          workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+          completed_at TEXT,
+          skipped_at TEXT,
+          skip_reason TEXT,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_plan_workouts_plan ON plan_workouts(plan_id, position);
+
+        -- Series planificadas en sets_json: [{kind, weight, reps, duration_sec, notes}]
+        CREATE TABLE plan_exercises (
+          id INTEGER PRIMARY KEY,
+          plan_workout_id INTEGER NOT NULL REFERENCES plan_workouts(id) ON DELETE CASCADE,
+          exercise_id INTEGER NOT NULL REFERENCES exercises(id),
+          position INTEGER NOT NULL DEFAULT 0,
+          section TEXT NOT NULL DEFAULT 'strength',
+          weight_mode TEXT NOT NULL DEFAULT 'total',
+          rest_sec INTEGER,
+          notes TEXT,
+          sets_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE INDEX idx_plan_exercises_pw ON plan_exercises(plan_workout_id, position);
+      `);
+
+      // 4) Ejecución: vínculo con el plan, valores planificados y omisiones.
+      //    Columnas nuevas y nulas: el historial existente queda intacto.
+      db.exec(`
+        ALTER TABLE workouts ADD COLUMN plan_id INTEGER REFERENCES training_plans(id) ON DELETE SET NULL;
+        ALTER TABLE workouts ADD COLUMN plan_workout_id INTEGER REFERENCES plan_workouts(id) ON DELETE SET NULL;
+        CREATE INDEX idx_workouts_plan_workout ON workouts(plan_workout_id);
+
+        ALTER TABLE workout_exercises ADD COLUMN plan_exercise_id INTEGER REFERENCES plan_exercises(id) ON DELETE SET NULL;
+        ALTER TABLE workout_exercises ADD COLUMN planned_exercise_id INTEGER REFERENCES exercises(id);
+        ALTER TABLE workout_exercises ADD COLUMN origin TEXT;
+        ALTER TABLE workout_exercises ADD COLUMN section TEXT;
+        ALTER TABLE workout_exercises ADD COLUMN weight_mode TEXT;
+        ALTER TABLE workout_exercises ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE workout_exercises ADD COLUMN planned_rest_sec INTEGER;
+
+        ALTER TABLE workout_sets ADD COLUMN has_plan INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE workout_sets ADD COLUMN planned_kind TEXT;
+        ALTER TABLE workout_sets ADD COLUMN planned_weight REAL;
+        ALTER TABLE workout_sets ADD COLUMN planned_reps INTEGER;
+        ALTER TABLE workout_sets ADD COLUMN planned_duration_sec INTEGER;
+        ALTER TABLE workout_sets ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE workout_sets ADD COLUMN notes TEXT;
+      `);
+    },
+  },
 ];
 
-function migrate() {
+function migrate({ upTo = Infinity } = {}) {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   )`);
   const applied = new Set(db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
-  for (const m of MIGRATIONS) {
-    if (applied.has(m.version)) continue;
-    db.transaction(() => {
-      db.exec(m.sql);
-      db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(m.version, m.name);
-    })();
+  const pending = MIGRATIONS.filter((m) => !applied.has(m.version) && m.version <= upTo);
+  if (!pending.length) return [];
+  // Base con datos: copia consistente antes de migrar (VACUUM INTO no bloquea lectores).
+  if (applied.size && DB_PATH !== ':memory:' && process.env.SKIP_MIGRATION_BACKUP !== '1') {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const target = `${DB_PATH}.pre-migration-${pending[0].version}-${stamp}.bak`;
+    db.prepare('VACUUM INTO ?').run(target);
+    console.log(`[db] backup previo a migrar: ${target}`);
+  }
+  for (const m of pending) {
+    if (m.foreignKeysOff) db.pragma('foreign_keys = OFF');
+    try {
+      db.transaction(() => {
+        if (m.sql) db.exec(m.sql);
+        if (m.run) m.run(db);
+        if (m.foreignKeysOff) {
+          const broken = db.pragma('foreign_key_check');
+          if (broken.length) throw new Error(`Migración ${m.version}: claves foráneas inválidas ${JSON.stringify(broken.slice(0, 5))}`);
+        }
+        db.prepare('INSERT INTO schema_migrations (version, name) VALUES (?, ?)').run(m.version, m.name);
+      })();
+    } finally {
+      if (m.foreignKeysOff) db.pragma('foreign_keys = ON');
+    }
     console.log(`[db] migración ${m.version} aplicada: ${m.name}`);
   }
+  return pending.map((m) => m.version);
 }
 
-module.exports = { db, migrate, DB_PATH };
+module.exports = { db, migrate, DB_PATH, MIGRATIONS };

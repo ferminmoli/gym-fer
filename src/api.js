@@ -5,17 +5,19 @@ const { MUSCLE_GROUPS } = require('./seed');
 const { validateRoutineImport, ROUTINE_FORMAT } = require('./import');
 const text = require('./text');
 const calc = require('./calc');
+const W = require('./workouts');
+const plans = require('./plans');
+const analysis = require('./analysis');
+const stats = require('./stats');
+const { WEIGHT_MODES, MODE_LABEL, createExercise, uniqueSlug, effectiveMode } = require('./catalog');
+const { SECTIONS, SECTION_LABEL, SCHEMA_VERSION } = require('./plan-format');
+const { dateAR, addDays } = require('./time');
 
 const router = express.Router();
-const TRACKINGS = ['weight', 'bodyweight', 'assisted', 'time', 'reps'];
+const TRACKINGS = ['weight', 'bodyweight', 'assisted', 'time', 'reps', 'band', 'none'];
 const now = () => new Date().toISOString();
 
-function fail(status, message, details) {
-  const e = new Error(message);
-  e.status = status;
-  e.details = details;
-  throw e;
-}
+const { fail } = require('./util');
 const int = (v) => Number.parseInt(v, 10);
 
 // Normaliza un número opcional. undefined = no tocar; '' / null = NULL (desconocido).
@@ -36,7 +38,9 @@ function buildUpdate(table, id, fields) {
 }
 
 // ---------- Perfil y peso corporal ----------
-router.get('/meta', (req, res) => res.json({ muscle_groups: MUSCLE_GROUPS, trackings: TRACKINGS }));
+router.get('/meta', (req, res) =>
+  res.json({ muscle_groups: MUSCLE_GROUPS, trackings: TRACKINGS, weight_modes: WEIGHT_MODES, mode_labels: MODE_LABEL, sections: SECTIONS, section_labels: SECTION_LABEL, schema_version: SCHEMA_VERSION, today: dateAR() })
+);
 
 router.get('/profile', (req, res) => res.json(db.prepare('SELECT * FROM profile WHERE id = 1').get()));
 
@@ -54,6 +58,9 @@ router.put('/profile', (req, res) => {
     injuries: optText(b.injuries, 300),
     restrictions: optText(b.restrictions, 300),
     notes: optText(b.notes, 2000),
+    reference_weight_kg: optNum(b.reference_weight_kg, { min: 20, max: 400, field: 'peso de referencia' }),
+    fasted: b.fasted !== undefined ? (b.fasted === null ? null : b.fasted ? 1 : 0) : undefined,
+    preferences: optText(b.preferences, 500),
     default_rest_sec: b.default_rest_sec !== undefined ? optNum(b.default_rest_sec, { max: 900, integer: true, field: 'descanso' }) ?? 90 : undefined,
     auto_rest: b.auto_rest !== undefined ? (b.auto_rest ? 1 : 0) : undefined,
     updated_at: now(),
@@ -104,10 +111,8 @@ router.post('/exercises', (req, res) => {
   const f = exerciseFields(req.body || {});
   if (!f.name) fail(400, 'Nombre requerido');
   if (db.prepare('SELECT 1 FROM exercises WHERE name = ?').get(f.name)) fail(409, 'Ya existe un ejercicio con ese nombre');
-  const id = db
-    .prepare('INSERT INTO exercises (name, muscle_group, tracking, per_dumbbell, shoulder_caution, notes) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(f.name, f.muscle_group || 'Otro', f.tracking || 'weight', f.per_dumbbell || 0, f.shoulder_caution || 0, f.notes || null).lastInsertRowid;
-  res.status(201).json(db.prepare('SELECT * FROM exercises WHERE id = ?').get(id));
+  const ex = createExercise(db, { name: f.name, muscle_group: f.muscle_group, tracking: f.tracking, per_dumbbell: f.per_dumbbell, shoulder_caution: f.shoulder_caution, notes: f.notes });
+  res.status(201).json(ex);
 });
 
 router.put('/exercises/:id', (req, res) => {
@@ -126,7 +131,8 @@ router.delete('/exercises/:id', (req, res) => {
   const id = int(req.params.id);
   const used =
     db.prepare('SELECT COUNT(*) c FROM workout_exercises WHERE exercise_id = ?').get(id).c +
-    db.prepare('SELECT COUNT(*) c FROM routine_exercises WHERE exercise_id = ?').get(id).c;
+    db.prepare('SELECT COUNT(*) c FROM routine_exercises WHERE exercise_id = ?').get(id).c +
+    db.prepare('SELECT COUNT(*) c FROM plan_exercises WHERE exercise_id = ?').get(id).c;
   if (used) {
     db.prepare('UPDATE exercises SET archived = 1 WHERE id = ?').run(id);
     return res.json({ ok: true, archived: true });
@@ -249,47 +255,19 @@ router.delete('/routines/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- Entrenamientos ----------
-const HAS_VALUE = '(s.weight IS NOT NULL OR s.reps IS NOT NULL OR s.duration_sec IS NOT NULL)';
-
-// Última vez que se hizo el ejercicio (con datos), excluyendo el entrenamiento actual.
-function previousFor(exerciseId, excludeWorkoutId, beforeIso) {
-  const we = db
-    .prepare(`SELECT we.id, w.started_at, w.id AS workout_id FROM workout_exercises we
-      JOIN workouts w ON w.id = we.workout_id
-      WHERE we.exercise_id = ? AND w.id != ? AND w.status = 'done' AND w.started_at <= ?
-        AND EXISTS (SELECT 1 FROM workout_sets s WHERE s.workout_exercise_id = we.id AND ${HAS_VALUE})
-      ORDER BY w.started_at DESC, we.position LIMIT 1`)
-    .get(exerciseId, excludeWorkoutId || 0, beforeIso || '9999');
-  if (!we) return null;
-  const sets = db.prepare('SELECT kind, weight, reps, duration_sec, done FROM workout_sets WHERE workout_exercise_id = ? ORDER BY position, id').all(we.id);
-  return { date: we.started_at, workout_id: we.workout_id, sets };
-}
-
-function loadWorkout(id) {
-  const w = db.prepare('SELECT * FROM workouts WHERE id = ?').get(id);
-  if (!w) return null;
-  const exs = db
-    .prepare(`SELECT we.*, e.name, e.muscle_group, e.tracking, e.shoulder_caution
-      FROM workout_exercises we JOIN exercises e ON e.id = we.exercise_id
-      WHERE we.workout_id = ? ORDER BY we.position, we.id`)
-    .all(id);
-  const setsQ = db.prepare('SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY position, id');
-  w.exercises = exs.map((x) => ({ ...x, sets: setsQ.all(x.id), previous: previousFor(x.exercise_id, id, w.started_at) }));
-  w.metrics = calc.workoutMetrics(w);
-  return w;
-}
+// ---------- Entrenamientos (sesiones) ----------
+const { loadWorkout } = W;
 
 function workoutSummaryRow(w) {
-  const full = loadWorkout(w.id);
-  return { ...w, metrics: full.metrics, exercise_names: full.exercises.map((e) => e.name) };
+  const full = loadWorkout(w.id, { withPrevious: false });
+  return { ...w, metrics: full.metrics, plan: full.plan || null, exercise_names: full.exercises.map((e) => e.name) };
 }
 
 router.get('/workouts', (req, res) => {
   let rows;
   if (req.query.month && /^\d{4}-\d{2}$/.test(req.query.month)) {
     rows = db
-      .prepare(`SELECT * FROM workouts WHERE strftime('%Y-%m', started_at, 'localtime') = ? ORDER BY started_at DESC`)
+      .prepare(`SELECT * FROM workouts WHERE strftime('%Y-%m', started_at, '-3 hours') = ? ORDER BY started_at DESC`)
       .all(req.query.month);
   } else {
     const limit = Math.min(int(req.query.limit) || 50, 500);
@@ -299,8 +277,8 @@ router.get('/workouts', (req, res) => {
 });
 
 router.get('/workouts/active', (req, res) => {
-  const w = db.prepare("SELECT id FROM workouts WHERE status = 'active'").get();
-  res.json(w ? loadWorkout(w.id) : null);
+  const id = W.activeWorkoutId();
+  res.json(id ? loadWorkout(id) : null);
 });
 
 router.get('/workouts/:id', (req, res) => {
@@ -310,40 +288,20 @@ router.get('/workouts/:id', (req, res) => {
 });
 
 router.post('/workouts', (req, res) => {
-  const active = db.prepare("SELECT id FROM workouts WHERE status = 'active'").get();
-  if (active) return res.status(409).json({ error: 'Ya hay un entrenamiento en curso', workout: loadWorkout(active.id) });
   const b = req.body || {};
-  const routine = b.routine_id ? loadRoutine(int(b.routine_id)) : null;
-  if (b.routine_id && !routine) fail(404, 'Rutina inexistente');
-  const startedAt = now();
-  const id = db.transaction(() => {
-    const wid = db
-      .prepare("INSERT INTO workouts (routine_id, name, status, started_at, source) VALUES (?, ?, 'active', ?, 'app')")
-      .run(routine ? routine.id : null, routine ? routine.name : optText(b.name, 100) || 'Entrenamiento libre', startedAt).lastInsertRowid;
-    if (routine) {
-      routine.exercises.forEach((re, i) => {
-        const weid = db
-          .prepare('INSERT INTO workout_exercises (workout_id, exercise_id, position, rest_sec, per_dumbbell, notes) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(wid, re.exercise_id, i, re.rest_sec, re.per_dumbbell, re.notes).lastInsertRowid;
-        insertPlannedSets(weid, re.exercise_id, re.sets, wid);
-      });
-    }
-    return wid;
-  })();
-  res.status(201).json(loadWorkout(id));
+  try {
+    const id = W.startWorkout(
+      { plan_workout_id: b.plan_workout_id ? int(b.plan_workout_id) : null, routine_id: b.routine_id ? int(b.routine_id) : null, name: optText(b.name, 100) },
+      { loadRoutine, loadPlanWorkout: plans.loadPlanWorkout }
+    );
+    res.status(201).json(loadWorkout(id));
+  } catch (e) {
+    if (e.status === 409 && e.details && e.details.workout_id) return res.status(409).json({ error: e.message, workout: loadWorkout(e.details.workout_id) });
+    throw e;
+  }
 });
 
-// Series iniciales: valores de la plantilla si existen; si no, los de la última vez.
-function insertPlannedSets(weid, exerciseId, template, workoutId) {
-  const prev = previousFor(exerciseId, workoutId);
-  const prevSets = prev ? prev.sets : [];
-  const plan = template && template.length ? template : prevSets.length ? prevSets.map((s) => ({ kind: s.kind })) : [{ kind: 'working' }];
-  const ins = db.prepare('INSERT INTO workout_sets (workout_exercise_id, position, kind, weight, reps, duration_sec) VALUES (?, ?, ?, ?, ?, ?)');
-  plan.forEach((t, i) => {
-    const p = prevSets[i] || {};
-    ins.run(weid, i, t.kind || p.kind || 'working', t.weight ?? p.weight ?? null, t.reps ?? p.reps ?? null, t.duration_sec ?? p.duration_sec ?? null);
-  });
-}
+const scaleOf = (v, f, min = 0) => optNum(v, { min, max: 10, integer: true, field: f });
 
 router.patch('/workouts/:id', (req, res) => {
   const id = int(req.params.id);
@@ -357,15 +315,14 @@ router.patch('/workouts/:id', (req, res) => {
     if (Number.isNaN(d.getTime())) fail(400, `${field} inválida`);
     return d.toISOString();
   };
-  const scale = (v, f) => optNum(v, { max: 10, integer: true, field: f });
   const f = {
     name: b.name !== undefined ? optText(b.name, 100) || w.name : undefined,
     started_at: b.started_at !== undefined ? iso(b.started_at, 'Fecha de inicio') || w.started_at : undefined,
     ended_at: iso(b.ended_at, 'Fecha de fin'),
     duration_sec: optNum(b.duration_sec, { max: 86400, integer: true, field: 'duración' }),
-    energy: scale(b.energy, 'energía'),
-    fatigue: scale(b.fatigue, 'fatiga'),
-    shoulder_pain: scale(b.shoulder_pain, 'molestia de hombro'),
+    energy: scaleOf(b.energy, 'energía'),
+    fatigue: scaleOf(b.fatigue, 'fatiga'),
+    shoulder_pain: scaleOf(b.shoulder_pain, 'molestia de hombro'),
     discomfort: optText(b.discomfort),
     notes: optText(b.notes, 5000),
     updated_at: now(),
@@ -374,49 +331,31 @@ router.patch('/workouts/:id', (req, res) => {
   res.json(loadWorkout(id));
 });
 
+// Finalizar: confirma todas las series no omitidas. Controles opcionales.
 router.post('/workouts/:id/finish', (req, res) => {
   const id = int(req.params.id);
-  const w = db.prepare('SELECT * FROM workouts WHERE id = ?').get(id);
-  if (!w) fail(404, 'Entrenamiento inexistente');
   const b = req.body || {};
-  const scale = (v, f) => optNum(v, { max: 10, integer: true, field: f });
-  const ended = w.ended_at || now();
-  const duration = w.duration_sec ?? Math.max(0, Math.round((new Date(ended) - new Date(w.started_at)) / 1000));
-  buildUpdate('workouts', id, {
-    status: 'done',
-    ended_at: ended,
-    duration_sec: duration,
-    energy: scale(b.energy, 'energía'),
-    fatigue: scale(b.fatigue, 'fatiga'),
-    shoulder_pain: scale(b.shoulder_pain, 'molestia de hombro'),
-    discomfort: optText(b.discomfort),
-    notes: optText(b.notes, 5000),
-    updated_at: now(),
+  W.finishWorkout(id, {
+    energy: scaleOf(b.energy, 'energía', 1),
+    fatigue: scaleOf(b.fatigue, 'fatiga', 1),
+    shoulder_pain: scaleOf(b.shoulder_pain, 'molestia de hombro'),
+    discomfort: optText(b.discomfort) ?? null,
+    notes: optText(b.notes, 5000) ?? null,
   });
   const full = loadWorkout(id);
   full.prs = calc.prsInWorkout(db, full);
   res.json(full);
 });
 
+// Abandonar (en curso) o eliminar del historial. El entrenamiento del plan vuelve a pendiente.
 router.delete('/workouts/:id', (req, res) => {
-  db.prepare('DELETE FROM workouts WHERE id = ?').run(int(req.params.id));
+  W.deleteWorkout(int(req.params.id));
   res.json({ ok: true });
 });
 
 router.post('/workouts/:id/exercises', (req, res) => {
   const wid = int(req.params.id);
-  if (!db.prepare('SELECT 1 FROM workouts WHERE id = ?').get(wid)) fail(404, 'Entrenamiento inexistente');
-  const ex = db.prepare('SELECT * FROM exercises WHERE id = ?').get(int(req.body && req.body.exercise_id));
-  if (!ex) fail(400, 'Ejercicio inexistente');
-  const profile = db.prepare('SELECT default_rest_sec FROM profile WHERE id = 1').get();
-  db.transaction(() => {
-    const pos = db.prepare('SELECT COALESCE(MAX(position), -1) + 1 p FROM workout_exercises WHERE workout_id = ?').get(wid).p;
-    const weid = db
-      .prepare('INSERT INTO workout_exercises (workout_id, exercise_id, position, rest_sec, per_dumbbell) VALUES (?, ?, ?, ?, ?)')
-      .run(wid, ex.id, pos, profile ? profile.default_rest_sec : 90, ex.per_dumbbell).lastInsertRowid;
-    insertPlannedSets(weid, ex.id, null, wid);
-  })();
-  db.prepare('UPDATE workouts SET updated_at = ? WHERE id = ?').run(now(), wid);
+  W.addExtraExercise(wid, int(req.body && req.body.exercise_id));
   res.status(201).json(loadWorkout(wid));
 });
 
@@ -425,72 +364,89 @@ router.post('/workouts/:id/exercises/order', (req, res) => {
   const ids = (req.body && req.body.ids) || [];
   const upd = db.prepare('UPDATE workout_exercises SET position = ? WHERE id = ? AND workout_id = ?');
   db.transaction(() => ids.forEach((id, i) => upd.run(i, int(id), wid)))();
+  W.touch(wid);
   res.json(loadWorkout(wid));
 });
-
-function weOwner(weid) {
-  const r = db.prepare('SELECT workout_id FROM workout_exercises WHERE id = ?').get(weid);
-  if (!r) fail(404, 'Ejercicio inexistente en el entrenamiento');
-  return r.workout_id;
-}
 
 router.patch('/workout-exercises/:id', (req, res) => {
   const id = int(req.params.id);
-  const wid = weOwner(id);
+  const we = W.weOwner(id);
   const b = req.body || {};
+  if (b.weight_mode !== undefined && !WEIGHT_MODES.includes(b.weight_mode)) fail(400, 'Modo de carga inválido');
   buildUpdate('workout_exercises', id, {
     rest_sec: optNum(b.rest_sec, { max: 900, integer: true, field: 'descanso' }),
-    per_dumbbell: b.per_dumbbell !== undefined ? (b.per_dumbbell ? 1 : 0) : undefined,
+    weight_mode: b.weight_mode,
+    per_dumbbell: b.weight_mode !== undefined ? (b.weight_mode === 'per_dumbbell' ? 1 : 0) : b.per_dumbbell !== undefined ? (b.per_dumbbell ? 1 : 0) : undefined,
     notes: optText(b.notes, 500),
   });
+  if (b.skipped !== undefined) W.setExerciseSkipped(id, !!b.skipped);
+  W.touch(we.workout_id);
+  res.json(loadWorkout(we.workout_id));
+});
+
+router.post('/workout-exercises/:id/restore', (req, res) => res.json(loadWorkout(W.restoreExercise(int(req.params.id)))));
+
+router.post('/workout-exercises/:id/replace', (req, res) => {
+  const wid = W.replaceExercise(int(req.params.id), int(req.body && req.body.exercise_id));
   res.json(loadWorkout(wid));
 });
 
+// Quitar solo ejercicios no planificados; los planificados se omiten (queda registro).
 router.delete('/workout-exercises/:id', (req, res) => {
   const id = int(req.params.id);
-  const wid = weOwner(id);
+  const we = W.weOwner(id);
+  if (we.origin === 'plan' || we.origin === 'routine') fail(409, 'Es un ejercicio planificado: omitilo en lugar de quitarlo.');
   db.prepare('DELETE FROM workout_exercises WHERE id = ?').run(id);
-  res.json(loadWorkout(wid));
+  W.touch(we.workout_id);
+  res.json(loadWorkout(we.workout_id));
 });
 
 router.post('/workout-exercises/:id/sets', (req, res) => {
-  const weid = int(req.params.id);
-  const wid = weOwner(weid);
-  const last = db.prepare('SELECT * FROM workout_sets WHERE workout_exercise_id = ? ORDER BY position DESC, id DESC LIMIT 1').get(weid);
-  const pos = last ? last.position + 1 : 0;
-  const kind = req.body && req.body.kind === 'warmup' ? 'warmup' : 'working';
-  db.prepare('INSERT INTO workout_sets (workout_exercise_id, position, kind, weight, reps, duration_sec) VALUES (?, ?, ?, ?, ?, ?)').run(
-    weid, pos, kind, last ? last.weight : null, last ? last.reps : null, last ? last.duration_sec : null
-  );
+  const wid = W.addSet(int(req.params.id), req.body && req.body.kind);
   res.status(201).json(loadWorkout(wid));
 });
 
 router.patch('/sets/:id', (req, res) => {
   const id = int(req.params.id);
-  const s = db.prepare('SELECT s.*, we.workout_id FROM workout_sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id WHERE s.id = ?').get(id);
-  if (!s) fail(404, 'Serie inexistente');
+  const s = W.setOwner(id);
   const b = req.body || {};
   const f = {
     weight: optNum(b.weight, { max: 2000, field: 'peso' }),
     reps: optNum(b.reps, { max: 1000, integer: true, field: 'repeticiones' }),
     duration_sec: optNum(b.duration_sec, { max: 36000, integer: true, field: 'duración' }),
     kind: b.kind !== undefined ? (b.kind === 'warmup' ? 'warmup' : 'working') : undefined,
+    notes: optText(b.notes, 300),
   };
-  if (b.done !== undefined) {
+  if (b.restore) {
+    if (!s.has_plan) fail(400, 'La serie no tiene valores planificados');
+    Object.assign(f, { weight: s.planned_weight, reps: s.planned_reps, duration_sec: s.planned_duration_sec, kind: s.planned_kind || s.kind });
+    b.skipped = false;
+  }
+  if (b.skipped !== undefined) {
+    f.skipped = b.skipped ? 1 : 0;
+    if (s.workout_status === 'done') {
+      f.done = b.skipped ? 0 : 1;
+      f.done_at = b.skipped ? null : s.done_at || now();
+    }
+  }
+  if (b.done !== undefined && s.workout_status === 'done') {
+    // Compatibilidad: en el historial, done y skipped son complementarios.
     f.done = b.done ? 1 : 0;
+    f.skipped = b.done ? 0 : 1;
     f.done_at = b.done ? s.done_at || now() : null;
   }
   db.transaction(() => {
     buildUpdate('workout_sets', id, f);
-    db.prepare('UPDATE workouts SET updated_at = ? WHERE id = ?').run(now(), s.workout_id);
+    W.touch(s.workout_id);
   })();
-  res.json(db.prepare('SELECT * FROM workout_sets WHERE id = ?').get(id));
+  const row = db.prepare('SELECT * FROM workout_sets WHERE id = ?').get(id);
+  res.json({ ...row, modified: calc.setModified(row) });
 });
 
 router.delete('/sets/:id', (req, res) => {
   const id = int(req.params.id);
-  const s = db.prepare('SELECT s.id, we.workout_id FROM workout_sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id WHERE s.id = ?').get(id);
-  if (!s) fail(404, 'Serie inexistente');
+  const s = W.setOwner(id);
+  if (s.has_plan && s.workout_status === 'active') fail(409, 'Es una serie planificada: marcala como no realizada.');
   db.prepare('DELETE FROM workout_sets WHERE id = ?').run(id);
   res.json(loadWorkout(s.workout_id));
 });
@@ -498,27 +454,44 @@ router.delete('/sets/:id', (req, res) => {
 // ---------- Inicio ----------
 router.get('/home', (req, res) => {
   const profile = db.prepare('SELECT * FROM profile WHERE id = 1').get();
-  const activeRow = db.prepare("SELECT id FROM workouts WHERE status = 'active'").get();
-  const routines = db.prepare('SELECT id, name, weekday, position FROM routines ORDER BY position, id').all();
-  const today = new Date().getDay();
-  let suggested = routines.find((r) => r.weekday === today) || null;
-  let reason = suggested ? 'Planificada para hoy' : null;
-  if (!suggested && routines.length) {
-    // Rotación: la rutina siguiente a la última realizada.
-    const last = db.prepare("SELECT routine_id FROM workouts WHERE status = 'done' AND routine_id IS NOT NULL ORDER BY started_at DESC LIMIT 1").get();
-    const idx = last ? routines.findIndex((r) => r.id === last.routine_id) : -1;
-    suggested = routines[(idx + 1) % routines.length];
-    reason = last ? 'Sigue en tu rotación' : 'Primera de tu lista';
+  const activeId = W.activeWorkoutId();
+  const today = dateAR();
+  const plan = plans.activePlan();
+  let next = null, upcoming = [];
+  if (plan) {
+    const pend = plan.workouts.filter((w) => w.status === 'pending');
+    if (pend.length) next = plans.loadPlanWorkout(pend[0].id);
+    upcoming = pend.slice(1, 4);
+  }
+  // Rutinas (sin plan activo): rotación tras la última rutina hecha.
+  let suggested = null, reason = null;
+  if (!plan) {
+    const routines = db.prepare('SELECT id, name, weekday, position FROM routines ORDER BY position, id').all();
+    const dow = new Date(`${today}T12:00:00Z`).getUTCDay();
+    suggested = routines.find((r) => r.weekday === dow) || null;
+    reason = suggested ? 'Planificada para hoy' : null;
+    if (!suggested && routines.length) {
+      const last = db.prepare("SELECT routine_id FROM workouts WHERE status = 'done' AND routine_id IS NOT NULL ORDER BY started_at DESC LIMIT 1").get();
+      const idx = last ? routines.findIndex((r) => r.id === last.routine_id) : -1;
+      suggested = routines[(idx + 1) % routines.length];
+      reason = last ? 'Sigue en tu rotación' : 'Primera de tu lista';
+    }
   }
   const recent = db.prepare("SELECT * FROM workouts WHERE status = 'done' ORDER BY started_at DESC LIMIT 4").all().map(workoutSummaryRow);
+  const todayDone = recent.filter((w) => dateAR(w.started_at) === today);
   const bw = db.prepare('SELECT * FROM body_weights ORDER BY date DESC LIMIT 2').all();
   res.json({
+    today,
     profile,
-    active: activeRow ? loadWorkout(activeRow.id) : null,
+    active: activeId ? loadWorkout(activeId) : null,
+    plan: plan ? { ...plan, workouts: undefined } : null,
+    next,
+    upcoming,
     suggested: suggested ? loadRoutine(suggested.id) : null,
     suggested_reason: reason,
+    today_done: todayDone,
     recent,
-    week: calc.weekSummary(db, loadWorkout),
+    week: calc.weekSummary(db, plan ? plan.sessions_per_week : null),
     body_weight: bw[0] || null,
     body_weight_prev: bw[1] || null,
   });
@@ -536,7 +509,7 @@ router.get('/stats/exercises', (req, res) => {
     db.prepare(`SELECT e.id, e.name, e.muscle_group, e.tracking, COUNT(DISTINCT we.workout_id) AS sessions
       FROM exercises e JOIN workout_exercises we ON we.exercise_id = e.id
       JOIN workouts w ON w.id = we.workout_id AND w.status = 'done'
-      JOIN workout_sets s ON s.workout_exercise_id = we.id AND ${HAS_VALUE}
+      JOIN workout_sets s ON s.workout_exercise_id = we.id AND s.done = 1 AND ${W.HAS_VALUE}
       GROUP BY e.id ORDER BY sessions DESC, e.name`).all()
   );
 });
@@ -547,23 +520,38 @@ router.get('/stats/exercise/:id', (req, res) => {
 
 router.get('/stats/prs', (req, res) => res.json(calc.allPrs(db)));
 
+router.get('/stats/plan', (req, res) => {
+  const weeks = Math.min(int(req.query.weeks) || 8, 104);
+  res.json(stats.planStats(db, { weeks }));
+});
+
+// ---------- Análisis con IA (solo exportación; sin APIs externas) ----------
+router.get('/ai/export', (req, res) => {
+  const kind = String(req.query.kind || 'full');
+  const out = analysis.exportFor(kind, { from: req.query.from, to: req.query.to, weeks: req.query.weeks ? int(req.query.weeks) : null });
+  if (!out) fail(400, 'Tipo de exportación inválido');
+  if (req.query.download === '1') res.setHeader('Content-Disposition', `attachment; filename="gym-fer-${kind}-${dateAR()}.json"`);
+  res.json(out);
+});
+
+router.get('/plan-format', (req, res) => res.json(analysis.planFormat()));
+
 // ---------- Exportación / importación ----------
 router.get('/export', (req, res) => {
   const all = (t, order = 'id') => db.prepare(`SELECT * FROM ${t} ORDER BY ${order}`).all();
   const data = {
-    format: 'gym-fer.export.v1',
+    format: 'gym-fer.export.v2',
     exported_at: now(),
     profile: db.prepare('SELECT * FROM profile WHERE id = 1').get(),
     body_weights: all('body_weights', 'date'),
     exercises: all('exercises'),
+    plans: db.prepare('SELECT id FROM training_plans ORDER BY id').all().map((r) => require('./plan-format').exportPlan(db, r.id)),
     routines: db.prepare('SELECT id FROM routines ORDER BY position, id').all().map((r) => loadRoutine(r.id)),
     workouts: db.prepare('SELECT id FROM workouts ORDER BY started_at').all().map((r) => {
-      const w = loadWorkout(r.id);
-      w.exercises.forEach((e) => delete e.previous);
-      return w;
+      return loadWorkout(r.id, { withPrevious: false });
     }),
   };
-  const stamp = new Date().toLocaleDateString('sv-SE');
+  const stamp = dateAR();
   res.setHeader('Content-Disposition', `attachment; filename="gym-fer-${stamp}.json"`);
   res.json(data);
 });
@@ -591,7 +579,7 @@ router.get('/workouts/:id/text', (req, res) => {
 });
 
 router.get('/export/week-text', (req, res) => {
-  const ref = req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00`) : new Date();
+  const ref = req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(`${req.query.date}T12:00:00-03:00`) : new Date();
   const { start, end } = calc.weekRange(ref);
   const ids = db.prepare('SELECT id FROM workouts WHERE started_at >= ? AND started_at < ? ORDER BY started_at').all(start.toISOString(), end.toISOString());
   const profile = db.prepare('SELECT * FROM profile WHERE id = 1').get();
@@ -612,10 +600,7 @@ router.post('/import/routines', (req, res) => {
       const exList = r.exercises.map((e) => {
         let ex = db.prepare('SELECT * FROM exercises WHERE name = ?').get(e.name) || result.matchExisting(e.name);
         if (!ex) {
-          const id = db
-            .prepare('INSERT INTO exercises (name, muscle_group, tracking, per_dumbbell) VALUES (?, ?, ?, ?)')
-            .run(e.name, e.muscle_group, e.tracking, e.per_dumbbell ? 1 : 0).lastInsertRowid;
-          ex = { id, per_dumbbell: e.per_dumbbell ? 1 : 0 };
+          ex = createExercise(db, { name: e.name, muscle_group: e.muscle_group, tracking: e.tracking, per_dumbbell: e.per_dumbbell });
         }
         return { exercise_id: ex.id, rest_sec: e.rest_sec, per_dumbbell: e.per_dumbbell ?? !!ex.per_dumbbell, notes: e.notes, sets: e.sets };
       });
@@ -637,5 +622,7 @@ router.post('/import/routines', (req, res) => {
   })();
   res.json({ ok: true, routines: created, warnings: result.warnings });
 });
+
+router.use(plans.router);
 
 module.exports = router;

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gym-fer/schemas/training-plan-1.0.json",
+  "title": "Gym Fer · Plan de entrenamiento",
+  "description": "Contrato de importación y exportación de planes (schema_version 1.0). Unidades: kg y segundos. null = dato desconocido (no es cero). Los entrenamientos se hacen en orden de rotación (semana y día), no por fecha: suggested_date es solo orientativa.",
+  "type": "object",
+  "required": ["schema_version", "name", "start_date", "duration_weeks", "sessions_per_week", "weeks"],
+  "properties": {
+    "schema_version": { "const": "1.0", "description": "Versión del contrato. Cambios incompatibles subirán la versión mayor." },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "goal": { "type": ["string", "null"], "maxLength": 300 },
+    "start_date": { "type": "string", "format": "date", "description": "AAAA-MM-DD (hora argentina)." },
+    "duration_weeks": { "type": "integer", "minimum": 1, "maximum": 52 },
+    "sessions_per_week": { "type": "integer", "minimum": 1, "maximum": 14 },
+    "notes": { "type": ["string", "null"], "maxLength": 5000 },
+    "status": { "description": "Solo en exportaciones (informativo). Se ignora al importar.", "enum": ["draft", "active", "paused", "completed", "archived"] },
+    "weeks": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 52,
+      "items": { "$ref": "#/$defs/week" }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "week": {
+      "type": "object",
+      "required": ["week", "workouts"],
+      "properties": {
+        "week": { "type": "integer", "minimum": 1, "description": "Número de semana, único, entre 1 y duration_weeks." },
+        "workouts": { "type": "array", "minItems": 1, "maxItems": 14, "items": { "$ref": "#/$defs/workout" } }
+      }
+    },
+    "workout": {
+      "type": "object",
+      "required": ["day", "name", "exercises"],
+      "properties": {
+        "day": { "type": "integer", "minimum": 1, "maximum": 14, "description": "Orden dentro de la semana (Día 1, Día 2…). Único por semana. Define la rotación." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "suggested_date": { "type": ["string", "null"], "format": "date", "description": "Orientativa. Si no se entrena ese día, el entrenamiento sigue pendiente." },
+        "estimated_minutes": { "type": ["integer", "null"], "minimum": 1, "maximum": 300 },
+        "notes": { "type": ["string", "null"], "maxLength": 2000 },
+        "status": { "description": "Solo en exportaciones (informativo). Se ignora al importar.", "enum": ["pending", "done", "skipped", "replaced"] },
+        "completed_at": { "description": "Solo en exportaciones.", "type": "string" },
+        "exercises": { "type": "array", "minItems": 1, "maxItems": 40, "items": { "$ref": "#/$defs/exercise" } }
+      }
+    },
+    "exercise": {
+      "type": "object",
+      "anyOf": [{ "required": ["slug"] }, { "required": ["name"] }],
+      "required": ["sets"],
+      "properties": {
+        "slug": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$", "description": "Identificador estable del catálogo (Plan → Importar → Copiar catálogo). Si no existe y viene name, se crea al confirmar." },
+        "name": { "type": "string", "maxLength": 80, "description": "Obligatorio para ejercicios nuevos. Si coincide con uno del catálogo (sin importar tildes ni mayúsculas) se reutiliza." },
+        "muscle_group": { "enum": ["Pecho", "Espalda", "Hombros", "Bíceps", "Tríceps", "Cuádriceps", "Isquios", "Glúteos", "Gemelos", "Core", "Antebrazo", "Cardio", "Otro"], "description": "Solo para ejercicios nuevos. Si falta se usa Otro." },
+        "section": { "enum": ["warmup", "strength", "accessory", "extra", "core", "mobility", "shoulder"], "default": "strength", "description": "warmup = calentamiento general, strength = series efectivas principales, accessory = complementarios, extra = extras, core, mobility = movilidad, shoulder = trabajo de hombro." },
+        "weight_mode": {
+          "enum": ["total", "per_dumbbell", "bodyweight", "assisted", "time", "reps", "band", "none"],
+          "description": "total: peso total (máquina/barra). per_dumbbell: peso de UNA mancuerna (el volumen cuenta ×2). bodyweight: weight_kg es el lastre (0/null = solo peso corporal). assisted: weight_kg es la asistencia. time: por tiempo (duration_seconds). reps: solo repeticiones. band: banda elástica. none: sin peso registrado. Por defecto, el del catálogo."
+        },
+        "rest_seconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 900 },
+        "notes": { "type": ["string", "null"], "maxLength": 1000, "description": "Indicaciones técnicas." },
+        "sets": { "type": "array", "minItems": 1, "maxItems": 30, "items": { "$ref": "#/$defs/set" } }
+      }
+    },
+    "set": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["warmup", "working"], "default": "working", "description": "warmup = calentamiento/aproximación (no suma volumen). working = serie efectiva." },
+        "weight_kg": { "type": ["number", "null"], "minimum": 0, "maximum": 1000, "description": "Decimales con punto (12.5). null = desconocido." },
+        "reps": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 },
+        "duration_seconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 36000 },
+        "notes": { "type": ["string", "null"], "maxLength": 300 }
+      }
+    }
+  }
+}

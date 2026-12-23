@@ -9,7 +9,7 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const WEEKDAYS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const WD_SHORT = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-const TRACK_LABEL = { weight: 'Peso externo', bodyweight: 'Peso corporal (+ lastre)', assisted: 'Asistida (kg de asistencia)', time: 'Por tiempo', reps: 'Solo repeticiones' };
+const TRACK_LABEL = { weight: 'Peso externo', bodyweight: 'Peso corporal (+ lastre)', assisted: 'Asistida (kg de asistencia)', time: 'Por tiempo', reps: 'Solo repeticiones', band: 'Banda elástica', none: 'Sin peso registrado' };
 const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
   more: '<svg viewBox="0 0 24 24"><path d="M5 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4m7 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4m7 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4"/></svg>',
@@ -47,12 +47,17 @@ const dShort = (iso) => { const d = new Date(iso); return `${pad(d.getDate())}/$
 const todayStr = () => new Date().toLocaleDateString('sv-SE');
 const vibrate = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
 
-function toast(msg, err = false) {
+// toast(msg) · toast(msg, true) = error · toast(msg, { action: 'Deshacer', run }) = con acción.
+function toast(msg, opt = {}) {
+  if (typeof opt === 'boolean') opt = { error: opt };
   const t = $('#toast');
-  t.textContent = msg;
-  t.className = `toast show${err ? ' err' : ''}`;
+  t.innerHTML = `<span>${esc(msg)}</span>${opt.action ? `<button type="button" class="toast-act">${esc(opt.action)}</button>` : ''}`;
+  t.className = `toast${opt.action ? ' bottom' : ''}${opt.error ? ' err' : ''}`;
+  void t.offsetWidth;
+  t.classList.add('show');
+  if (opt.action) $('.toast-act', t).onclick = () => { t.className = 'toast'; opt.run(); };
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => (t.className = 'toast'), 2200);
+  toast._t = setTimeout(() => (t.className = 'toast'), opt.action ? 6000 : opt.error ? 4000 : 2200);
 }
 
 class ApiError extends Error {}
@@ -125,7 +130,7 @@ async function loadExercises(force) {
 function openSheet(html, { onClose } = {}) {
   closeSheet();
   const root = $('#sheet-root');
-  root.innerHTML = `<div class="backdrop" data-a="close-sheet"></div><div class="sheet" role="dialog"><div class="grab"></div>${html}</div>`;
+  root.innerHTML = `<div class="backdrop" data-a="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><button type="button" class="sheet-x" data-a="close-sheet" aria-label="Cerrar">✕</button>${html}</div>`;
   root._onClose = onClose;
   return $('.sheet', root);
 }
@@ -135,22 +140,22 @@ function closeSheet() {
   root._onClose = null;
   root.innerHTML = '';
 }
-function menu(items) {
-  const sheet = openSheet(`<div class="menu">${items.map((it, i) => `<button data-i="${i}" class="${it.danger ? 'danger' : ''}">${esc(it.label)}</button>`).join('')}</div>
-    <button class="btn block" style="margin-top:10px" data-a="close-sheet">Cancelar</button>`);
+function menu(items, { title } = {}) {
+  const sheet = openSheet(`${title ? `<h2 class="menu-title">${esc(title)}</h2>` : ''}<div class="menu" role="menu">${items.map((it, i) => `<button type="button" role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''}">${esc(it.label)}</button>`).join('')}</div>
+    <button type="button" class="btn block" style="margin-top:10px" data-a="close-sheet">Cancelar</button>`);
   $$('.menu button', sheet).forEach((b) => b.addEventListener('click', () => { closeSheet(); items[+b.dataset.i].run(); }));
 }
 function confirmSheet(text, okLabel, fn, danger = true) {
-  const sheet = openSheet(`<h2>${esc(text)}</h2><button class="btn block lg ${danger ? 'danger' : 'primary'}" id="ok">${esc(okLabel)}</button>
-    <button class="btn block" style="margin-top:10px" data-a="close-sheet">Cancelar</button>`);
+  const sheet = openSheet(`<h2>${esc(text)}</h2><button type="button" class="btn block lg ${danger ? 'danger' : 'primary'}" id="ok">${esc(okLabel)}</button>
+    <button type="button" class="btn block" style="margin-top:10px" data-a="close-sheet">Cancelar</button>`);
   $('#ok', sheet).onclick = () => { closeSheet(); fn(); };
 }
 
 // Selector de ejercicios con búsqueda y alta rápida.
-async function pickExercise(onPick) {
+async function pickExercise(onPick, { title = 'Agregar ejercicio' } = {}) {
   await ensureMeta();
   const list = (await loadExercises()).filter((e) => !e.archived);
-  const sheet = openSheet(`<h2>Agregar ejercicio</h2><input class="input" id="q" placeholder="Buscar…" autocomplete="off" /><div id="pl"></div>`);
+  const sheet = openSheet(`<h2>${esc(title)}</h2><label class="field" style="margin-top:0"><span class="sr-only">Buscar ejercicio</span><input class="input" id="q" type="search" placeholder="Buscar ejercicio…" autocomplete="off" /></label><div id="pl"></div>`);
   const norm = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const draw = () => {
     const q = norm($('#q', sheet).value.trim());
@@ -158,8 +163,8 @@ async function pickExercise(onPick) {
     const groups = groupBy(items);
     $('#pl', sheet).innerHTML =
       Object.entries(groups).map(([g, xs]) => `<div class="picker-group">${esc(g)}</div><div class="menu">${xs.map((e) =>
-        `<button data-id="${e.id}"><span class="grow">${esc(e.name)}${e.shoulder_caution ? ' <span class="warn small">· hombro</span>' : ''}</span><span class="muted small">${e.per_dumbbell ? 'mancuernas' : e.tracking !== 'weight' ? esc(TRACK_LABEL[e.tracking].split(' (')[0]) : ''}</span></button>`).join('')}</div>`).join('') +
-      `<button class="btn block ghost" style="margin-top:14px" id="newex">+ Crear ejercicio${q ? ` “${esc($('#q', sheet).value.trim())}”` : ''}</button>`;
+        `<button type="button" data-id="${e.id}"><span class="grow">${esc(e.name)}${e.shoulder_caution ? ' <span class="warn small">· hombro</span>' : ''}</span><span class="muted small">${e.per_dumbbell ? 'mancuernas' : e.tracking !== 'weight' ? esc(TRACK_LABEL[e.tracking].split(' (')[0]) : ''}</span></button>`).join('')}</div>`).join('') +
+      `<button type="button" class="btn block ghost" style="margin-top:14px" id="newex">+ Crear ejercicio${q ? ` “${esc($('#q', sheet).value.trim())}”` : ''}</button>`;
     $$('#pl [data-id]', sheet).forEach((b) => (b.onclick = () => { closeSheet(); onPick(+b.dataset.id); }));
     $('#newex', sheet).onclick = () => exerciseForm(null, $('#q', sheet).value.trim(), (ex) => onPick(ex.id));
   };
@@ -177,8 +182,8 @@ async function exerciseForm(ex, presetName, onSaved) {
     <label class="switch"><span>Peso por mancuerna</span><input type="checkbox" id="pd" ${e.per_dumbbell ? 'checked' : ''}></label>
     <label class="switch"><span>Precaución hombro (SLAP)</span><input type="checkbox" id="sc" ${e.shoulder_caution ? 'checked' : ''}></label>
     <label class="field"><span>Notas</span><input class="input" id="no" value="${esc(e.notes || '')}" /></label>
-    <button class="btn primary block lg" style="margin-top:16px" id="save">Guardar</button>
-    ${ex ? `<button class="btn danger block" style="margin-top:10px" id="del">${ex.uses ? 'Archivar' : 'Eliminar'}</button>` : ''}`);
+    <button type="button" class="btn primary block lg" style="margin-top:16px" id="save">Guardar</button>
+    ${ex ? `<button type="button" class="btn danger block" style="margin-top:10px" id="del">${ex.uses ? 'Archivar' : 'Eliminar'}</button>` : ''}`);
   $('#save', sheet).onclick = async () => {
     const body = { name: $('#n', sheet).value, muscle_group: $('#g', sheet).value, tracking: $('#t', sheet).value, per_dumbbell: $('#pd', sheet).checked, shoulder_caution: $('#sc', sheet).checked, notes: $('#no', sheet).value };
     try {
@@ -223,7 +228,7 @@ const Q = {
           if (this.pending[id] === fields) delete this.pending[id];
           this.failed = false;
         } catch (e) {
-          if (e.status === 404 || e.status === 400) { delete this.pending[id]; if (e.status === 400) toast(e.message, true); }
+          if (e.status === 404 || e.status === 400 || e.status === 409) { delete this.pending[id]; if (e.status === 400 || e.status === 409) toast(e.message, true); }
           else { this.failed = true; break; }
         }
       }
@@ -296,8 +301,8 @@ const Rest = {
     const pct = Math.max(0, Math.min(100, (left / this.st.total) * 100));
     el.innerHTML = `<div class="row between"><div><div class="small muted">${left > 0 ? 'Descanso' : '¡A la próxima serie!'} · ${esc(this.st.label || '')}</div>
       <div class="t">${left > 0 ? clock(Math.ceil(left)) : `+${clock(-left)}`}</div></div>
-      <div class="row"><button class="icon-btn" data-a="rest-add" data-d="-15">−15</button><button class="icon-btn" data-a="rest-add" data-d="15">+15</button>
-      <button class="btn sm primary" data-a="rest-stop">${left > 0 ? 'Saltar' : 'Listo'}</button></div></div>
+      <div class="row"><button type="button" class="icon-btn" data-a="rest-add" data-d="-15" aria-label="Restar 15 segundos">−15</button><button type="button" class="icon-btn" data-a="rest-add" data-d="15" aria-label="Sumar 15 segundos">+15</button>
+      <button type="button" class="btn sm primary" data-a="rest-stop">${left > 0 ? 'Saltar' : 'Listo'}</button></div></div>
       <div class="bar"><i style="width:${pct}%"></i></div>`;
   },
 };
@@ -321,6 +326,7 @@ async function keepAwake(on) {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.wkMode === 'live') keepAwake(true); });
 
 // ---------- Router ----------
+// Cada sección tiene su URL (útil también para un agente de navegador).
 const routes = [
   [/^#?\/?$/, () => renderHome()],
   [/^#\/routines$/, () => renderRoutines()],
@@ -336,6 +342,12 @@ const routes = [
   [/^#\/format$/, () => renderFormat()],
   [/^#\/import$/, () => renderImport()],
 ];
+const TABS = [
+  ['plan', /^#\/(plan|plans|pw)\b/],
+  ['history', /^#\/(history|edit|summary)\b/],
+  ['stats', /^#\/stats\b/],
+  ['more', /^#\/(more|exercises|format|import|routines?|ai|profile)\b/],
+];
 
 async function route() {
   closeSheet();
@@ -343,15 +355,20 @@ async function route() {
   S.charts = [];
   if (S.wkMode === 'live') keepAwake(false);
   S.wkMode = null;
+  S.routine = null;
+  S.pwe = null;
+  app.oninput = null;
+  app.onchange = null;
+  document.body.classList.remove('has-finish');
   const h = location.hash || '#/';
-  const tab = h.startsWith('#/routine') ? 'routines' : h.startsWith('#/history') || h.startsWith('#/edit') ? 'history' : h.startsWith('#/stats') ? 'stats' : /^#\/(more|exercises|format|import)/.test(h) ? 'more' : 'home';
-  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+  const tab = (TABS.find(([, re]) => re.test(h)) || ['home'])[0];
+  $$('#nav a').forEach((a) => { a.classList.toggle('on', a.dataset.tab === tab); a.toggleAttribute('aria-current', a.dataset.tab === tab); });
   const noNav = h === '#/workout' || h.startsWith('#/edit/');
   document.body.classList.toggle('no-nav', noNav);
   $('#nav').classList.toggle('hidden', noNav);
   $('.live-pill') && $('.live-pill').remove();
   document.body.classList.remove('has-pill');
-  app.innerHTML = '<div class="spinner"></div>';
+  app.innerHTML = '<div class="spinner" role="progressbar" aria-label="Cargando"></div>';
   window.scrollTo(0, 0);
   try {
     for (const [re, fn] of routes) {
@@ -362,7 +379,7 @@ async function route() {
   } catch (e) {
     if (!(e instanceof ApiError && e.message === 'No autenticado')) {
       console.error(e);
-      app.innerHTML = `<div class="empty"><p>No se pudo cargar.</p><p class="small">${esc(e.message)}</p><button class="btn primary" data-a="reload">Reintentar</button></div>`;
+      app.innerHTML = `<div class="empty" role="alert"><p>No se pudo cargar.</p><p class="small">${esc(e.message)}</p><button type="button" class="btn primary" data-a="reload">Reintentar</button></div>`;
     }
   }
 }
@@ -373,6 +390,7 @@ function livePill(active) {
   const el = document.createElement('a');
   el.className = 'live-pill';
   el.href = '#/workout';
+  el.setAttribute('aria-label', `Volver al entrenamiento en curso: ${active.name}`);
   el.innerHTML = `<span class="row"><span class="dot"></span> ${esc(active.name)}</span><span class="row"><span data-clock="${active.started_at}">${clock((Date.now() - new Date(active.started_at)) / 1000)}</span> ›</span>`;
   document.body.appendChild(el);
   document.body.classList.add('has-pill');
@@ -382,21 +400,26 @@ function livePill(active) {
 function renderLogin() {
   $('#nav').classList.add('hidden');
   document.body.classList.add('no-nav');
-  app.innerHTML = `<form class="login" id="lf">
+  app.innerHTML = `<form class="login" id="lf" aria-label="Ingreso">
     <img src="/icons/icon-192.png" class="logo" alt="" />
     <h1>Gym Fer</h1><p class="muted">Ingresá tu contraseña para entrenar.</p>
-    <input class="input" type="password" id="pw" autocomplete="current-password" placeholder="Contraseña" style="margin-top:16px" />
-    <button class="btn primary block lg" style="margin-top:12px">Entrar</button></form>`;
+    <label class="field"><span class="sr-only">Contraseña</span><input class="input" type="password" id="pw" name="password" autocomplete="current-password" placeholder="Contraseña" style="margin-top:16px" /></label>
+    <button type="submit" class="btn primary block lg" style="margin-top:12px">Entrar</button></form>`;
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
     try {
       await POST('/api/login', { password: $('#pw').value });
+      $('#nav').classList.remove('hidden');
+      document.body.classList.remove('no-nav');
       route();
     } catch (err) { toast(err.message, true); }
   };
 }
 
-// ---------- Inicio ----------
+// ---------- Inicio: lo que toca hoy ----------
+const pwLine = (pw) => [`${pw.counts.exercises} ejercicios`, `${pw.counts.sets} series`, pw.estimated_minutes ? `${pw.estimated_minutes} min` : null].filter(Boolean).join(' · ');
+const fmtDate = (d) => (d ? `${WD_SHORT[new Date(`${d}T12:00:00`).getDay()]} ${d.slice(8, 10)}/${d.slice(5, 7)}` : '');
+
 async function renderHome() {
   const d = await GET('/api/home');
   S.profile = d.profile;
@@ -405,45 +428,59 @@ async function renderHome() {
   const greet = hour < 12 ? 'Buen día' : hour < 20 ? 'Buenas tardes' : 'Buenas noches';
   const w = d.week;
   const todayIdx = (now.getDay() + 6) % 7;
-  const sug = d.suggested;
-  const bw = d.body_weight;
-  const diff = bw && d.body_weight_prev ? bw.weight_kg - d.body_weight_prev.weight_kg : null;
+  const plan = d.plan;
+  const next = d.next;
+  const doneToday = d.today_done && d.today_done.length ? d.today_done[0] : null;
 
-  let hero;
+  let hero = '';
   if (d.active) {
-    const m = d.active.metrics;
-    hero = `<div class="hero"><div class="eyebrow lime">En curso</div><h2>${esc(d.active.name)}</h2>
-      <div class="muted"><span data-clock="${d.active.started_at}"></span> · ${m.sets_done}/${m.sets_total} series</div>
-      <div class="progress"><i style="width:${Math.round(m.progress * 100)}%"></i></div>
-      <a class="btn primary block lg" style="margin-top:16px" href="#/workout">Continuar entrenamiento</a></div>`;
-  } else if (sug) {
-    const main = sug.exercises.slice(0, 6).map((e) => `<span class="chip">${esc(e.name)}</span>`).join('');
-    hero = `<div class="hero"><div class="eyebrow lime">Entrenamiento del día · ${esc(d.suggested_reason || '')}</div><h2>${esc(sug.name)}</h2>
+    const a = d.active;
+    hero = `<section class="hero" aria-label="Entrenamiento en curso"><div class="eyebrow lime">En curso</div><h2>${esc(a.name)}</h2>
+      <div class="muted"><span data-clock="${a.started_at}">${clock((Date.now() - new Date(a.started_at)) / 1000)}</span> · ${a.preview.exercises_done} ejercicios · ${a.preview.sets_done} series previstas${a.preview.sets_skipped ? ` · ${a.preview.sets_skipped} omitidas` : ''}</div>
+      <a class="btn primary block lg" style="margin-top:16px" href="#/workout">Continuar entrenamiento</a></section>`;
+  } else if (next) {
+    const late = next.suggested_date && next.suggested_date < d.today;
+    hero = `<section class="hero" aria-label="Próximo entrenamiento">
+      ${doneToday ? `<div class="done-today">✓ Hoy: <a href="#/history/${doneToday.id}">${esc(doneToday.name)}</a> · ${doneToday.metrics.sets_done} series</div>` : ''}
+      <div class="eyebrow lime">${doneToday ? 'Próximo (no hace falta hoy)' : 'Próximo entrenamiento'}</div>
+      <h2>Día ${next.day} — ${esc(next.name)}</h2>
+      <div class="muted small">Semana ${next.week} · ${pwLine(next)}${next.suggested_date ? ` · sugerido ${fmtDate(next.suggested_date)}${late ? ' (pendiente)' : ''}` : ''}</div>
+      <div class="chips">${next.exercises.slice(0, 5).map((e) => `<span class="chip">${esc(e.name)}</span>`).join('')}${next.exercises.length > 5 ? `<span class="chip">+${next.exercises.length - 5}</span>` : ''}</div>
+      ${plan.paused ? '<p class="warn small">Plan en pausa. Podés entrenar igual o reanudarlo desde el plan.</p>' : ''}
+      <button type="button" class="btn primary block lg" style="margin-top:14px" data-a="start-pw" data-id="${next.id}">Comenzar entrenamiento</button>
+      <div class="btn-row"><a class="btn sm" href="#/pw/${next.id}">Ver entrenamiento</a><button type="button" class="btn sm" data-a="start" data-id="">Entrenamiento libre</button></div></section>`;
+  } else if (plan) {
+    hero = `<section class="hero"><div class="eyebrow lime">Plan al día</div><h2>No quedan entrenamientos pendientes</h2>
+      <p class="muted">Importá o creá el próximo plan.</p><div class="btn-row"><a class="btn primary" href="#/plans/import">Importar plan</a><button type="button" class="btn" data-a="start" data-id="">Entrenamiento libre</button></div></section>`;
+  } else if (d.suggested) {
+    const sug = d.suggested;
+    hero = `<section class="hero"><div class="eyebrow lime">Sin plan activo · ${esc(d.suggested_reason || 'rutina')}</div><h2>${esc(sug.name)}</h2>
       <div class="muted small">${sug.exercises.length} ejercicios${sug.last_done ? ` · última vez ${dShort(sug.last_done)}` : ''}</div>
-      <div class="chips">${main}${sug.exercises.length > 6 ? `<span class="chip">+${sug.exercises.length - 6}</span>` : ''}</div>
-      <button class="btn primary block lg" style="margin-top:16px" data-a="start" data-id="${sug.id}">Comenzar entrenamiento</button>
-      <div class="btn-row"><a class="btn sm" href="#/routines">Otra rutina</a><button class="btn sm" data-a="start" data-id="">Libre</button></div></div>`;
+      <button type="button" class="btn primary block lg" style="margin-top:14px" data-a="start" data-id="${sug.id}">Comenzar entrenamiento</button>
+      <div class="btn-row"><a class="btn sm" href="#/plans">Planes</a><a class="btn sm" href="#/routines">Otra rutina</a><button type="button" class="btn sm" data-a="start" data-id="">Libre</button></div></section>`;
   } else {
-    hero = `<div class="hero"><h2>Sin rutinas</h2><p class="muted">Creá una rutina o importala desde JSON.</p><a class="btn primary block" href="#/routines">Ir a rutinas</a></div>`;
+    hero = `<section class="hero"><h2>Sin plan</h2><p class="muted">Importá un plan desde JSON o creá uno.</p><div class="btn-row"><a class="btn primary" href="#/plans/import">Importar plan</a><button type="button" class="btn" data-a="start" data-id="">Entrenamiento libre</button></div></section>`;
   }
 
-  app.innerHTML = `<div class="top"><div><div class="eyebrow">${esc(dLong(now.toISOString()))}</div><h1>${greet}, ${esc(d.profile.name)}</h1></div></div>
+  const planCard = plan ? `<a class="card plan-card" href="#/plan" aria-label="Ver plan completo: ${esc(plan.name)}">
+      <div class="row between"><div class="grow"><div class="eyebrow">Plan${plan.paused ? ' · en pausa' : ''}</div><h3>${esc(plan.name)}</h3>
+      <div class="small muted">Semana ${plan.current_week} de ${plan.duration_weeks} · ${plan.counts.done} de ${plan.counts.total - plan.counts.replaced} entrenamientos completados</div></div><span class="muted">›</span></div>
+      <div class="progress" aria-hidden="true"><i style="width:${Math.round((plan.counts.done / Math.max(1, plan.counts.total - plan.counts.replaced)) * 100)}%"></i></div></a>` : '';
+
+  const upcoming = d.upcoming && d.upcoming.length ? `<h2>Próximos</h2><div>${d.upcoming.map((u) => `<a class="list-item" href="#/pw/${u.id}"><div class="badge-date"><span>S${u.week}</span><b>D${u.day}</b></div>
+      <div class="grow"><h3>${esc(u.name)}</h3><div class="small muted">${u.counts.exercises} ejercicios · ${u.counts.sets} series${u.suggested_date ? ` · ${fmtDate(u.suggested_date)}` : ''}</div></div><span class="muted">›</span></a>`).join('')}</div>` : '';
+
+  const last = d.recent[0];
+  app.innerHTML = `<header class="top"><div><div class="eyebrow">${esc(dLong(now.toISOString()))}</div><h1>${greet}, ${esc(d.profile.name)}</h1></div></header>
+    ${planCard}
     ${hero}
     <h2>Esta semana</h2>
     <div class="card"><div class="row between"><div><b style="font-size:28px">${w.workouts}</b><span class="muted"> / ${w.target} entrenamientos</span></div>
       <span class="chip ${w.workouts >= w.target ? 'lime' : ''}">${w.workouts >= w.target ? 'Objetivo cumplido' : `Faltan ${w.target - w.workouts}`}</span></div>
-      <div class="week-dots">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((l, i) => `<div class="${w.days[i] ? 'on' : ''} ${i === todayIdx ? 'today' : ''}"><i></i>${l}</div>`).join('')}</div></div>
-    <div class="stats" style="margin-top:10px">
-      <div class="stat"><b>${statKg(w.volume)}</b><span>Volumen</span></div>
-      <div class="stat"><b>${w.working_sets}</b><span>Series efectivas</span></div>
-      <div class="stat"><b>${w.minutes ? `${w.minutes}′` : '—'}</b><span>Tiempo</span></div></div>
-    <h2>Peso corporal</h2>
-    <div class="card row between"><div><b style="font-size:28px">${bw ? nf(bw.weight_kg) : '—'}</b> <span class="muted">kg</span>
-      <div class="small muted">${bw ? `Registrado ${dShort(bw.date + 'T12:00:00')}` : 'Sin registros'}${diff != null ? ` · ${diff > 0 ? '+' : ''}${nf(diff)} kg` : ''}</div></div>
-      <button class="btn sm" data-a="bw-add">Registrar</button></div>
-    <div class="row between"><h2>Últimos entrenamientos</h2><a href="#/history" class="small">Ver todo</a></div>
-    ${d.recent.length ? `<div>${d.recent.map(workoutListItem).join('')}</div>` : '<div class="empty">Todavía no hay entrenamientos.</div>'}`;
-  if (!d.active) $$('[data-clock]', app).forEach((x) => x.removeAttribute('data-clock'));
+      <div class="week-dots" aria-label="Días entrenados esta semana">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((l, i) => `<div class="${w.days[i] ? 'on' : ''} ${i === todayIdx ? 'today' : ''}"><i></i>${l}</div>`).join('')}</div></div>
+    ${upcoming}
+    ${last ? `<div class="row between"><h2>Último entrenamiento</h2><a href="#/history" class="small">Historial</a></div>${workoutListItem(last)}` : ''}
+    <div class="btn-row" style="margin-top:16px"><a class="btn" href="#/plan">Plan completo</a><a class="btn" href="#/ai">Análisis con IA</a></div>`;
   livePill(d.active);
 }
 
@@ -451,21 +488,23 @@ function workoutListItem(w) {
   const d = new Date(w.started_at);
   const m = w.metrics;
   const bits = [m.exercises + ' ejercicios'];
-  if (m.sets_total) bits.push(`${m.working_done} series`);
+  if (m.sets_total) bits.push(`${m.sets_done} series`);
+  if (m.sets_skipped && w.status === 'done') bits.push(`${m.sets_skipped} omitidas`);
   if (m.volume) bits.push(bigKg(m.volume));
   if (m.duration_sec) bits.push(dur(m.duration_sec));
+  const tag = w.plan ? `S${w.plan.week} · D${w.plan.day} · ` : '';
   return `<a class="list-item" href="#/history/${w.id}"><div class="badge-date"><span>${WD_SHORT[d.getDay()]}</span><b>${d.getDate()}</b></div>
-    <div class="grow"><h3>${esc(w.name)}${w.status === 'active' ? ' <span class="chip lime">en curso</span>' : ''}</h3><div class="small muted">${esc(bits.join(' · '))}</div></div><span class="muted">›</span></a>`;
+    <div class="grow"><h3>${esc(w.name)}${w.status === 'active' ? ' <span class="chip lime">en curso</span>' : ''}</h3><div class="small muted">${esc(tag + bits.join(' · '))}</div></div><span class="muted">›</span></a>`;
 }
 
-async function startWorkout(routineId) {
+// Comenzar: no registra nada como realizado. Solo crea la sesión con lo planificado.
+async function startWorkout(body) {
   try {
-    await POST('/api/workouts', routineId ? { routine_id: routineId } : {});
+    await POST('/api/workouts', body);
     location.hash = '#/workout';
   } catch (e) {
-    if (e.status === 409) {
-      confirmSheet('Ya tenés un entrenamiento en curso', 'Continuarlo', () => (location.hash = '#/workout'), false);
-    } else toast(e.message, true);
+    if (e.status === 409 && /curso/.test(e.message)) confirmSheet('Ya tenés un entrenamiento en curso', 'Continuarlo', () => (location.hash = '#/workout'), false);
+    else toast(e.message, true);
   }
 }
 
@@ -473,7 +512,7 @@ function bodyWeightSheet(after) {
   const sheet = openSheet(`<h2>Peso corporal</h2>
     <label class="field"><span>Fecha</span><input class="input" type="date" id="d" value="${todayStr()}" /></label>
     <label class="field"><span>Peso (kg)</span><input class="input" id="w" inputmode="decimal" placeholder="72,0" /></label>
-    <button class="btn primary block lg" style="margin-top:16px" id="ok">Guardar</button>`);
+    <button type="button" class="btn primary block lg" style="margin-top:16px" id="ok">Guardar</button>`);
   setTimeout(() => $('#w', sheet).focus(), 250);
   $('#ok', sheet).onclick = async () => {
     try {
@@ -517,7 +556,7 @@ async function routineMenu(id) {
     route();
   };
   menu([
-    { label: 'Comenzar', run: () => startWorkout(id) },
+    { label: 'Comenzar', run: () => startWorkout({ routine_id: id }) },
     { label: 'Editar', run: () => (location.hash = `#/routine/${id}`) },
     { label: 'Duplicar', run: async () => { const c = await POST(`/api/routines/${id}/duplicate`); toast('Rutina duplicada'); location.hash = `#/routine/${c.id}`; } },
     { label: 'Mover arriba', run: () => move(-1) },
@@ -598,119 +637,20 @@ function drawRoutine() {
     <p class="small muted center" style="margin-top:16px">Los cambios en la plantilla no modifican entrenamientos ya registrados. Peso vacío = se completa con lo de la última vez.</p>`;
 }
 
-// ---------- Entrenamiento (activo o edición) ----------
-async function renderWorkout(id, mode) {
-  await ensureMeta();
-  S.profile = await GET('/api/profile');
-  await Q.flush();
-  const w = mode === 'live' ? await GET('/api/workouts/active') : await GET(`/api/workouts/${id}`);
-  if (!w) {
-    app.innerHTML = `<div class="empty"><h2>No hay entrenamiento en curso</h2><p>Elegí una rutina para empezar.</p>
-      <a class="btn primary" href="#/">Ir al inicio</a></div>`;
-    document.body.classList.remove('no-nav');
-    $('#nav').classList.remove('hidden');
-    return;
-  }
-  if (mode === 'live' && w.status !== 'active') { location.hash = `#/history/${w.id}`; return; }
-  S.wk = w;
-  S.wkMode = mode;
-  applyPendingToState();
-  drawWorkout();
-  if (mode === 'live') keepAwake(true);
-}
-
-// Si hay cambios sin enviar (offline), se reflejan en pantalla.
-function applyPendingToState() {
-  for (const ex of S.wk.exercises) for (const s of ex.sets) if (Q.pending[s.id]) Object.assign(s, Q.pending[s.id]);
-}
-
-function localMetrics() {
-  let total = 0, done = 0;
-  S.wk.exercises.forEach((e) => e.sets.forEach((s) => { total++; if (s.done) done++; }));
-  return { total, done, pct: total ? Math.round((done / total) * 100) : 0 };
-}
-function updateProgress() {
-  const m = localMetrics();
-  const bar = $('#wk-progress');
-  if (bar) bar.style.width = `${m.pct}%`;
-  const t = $('#wk-count');
-  if (t) t.textContent = `${m.done}/${m.total} series`;
-}
-
-function prevLabel(p, tracking) {
-  if (!p) return '';
-  if (tracking === 'time') return p.duration_sec != null ? `${p.duration_sec}s` : 's/d';
-  if (tracking === 'reps') return p.reps != null ? `${p.reps} reps` : 's/d';
-  if (p.weight == null && p.reps == null) return 's/d';
-  const w = p.weight == null ? '?' : nf(p.weight);
-  return `${tracking === 'bodyweight' && w !== '?' ? '+' : ''}${w}×${p.reps ?? '?'}`;
-}
-
-function exerciseCard(e, ei) {
-  const cols = setCols(e.tracking);
-  const t2 = cols.length === 1 ? 't2' : '';
-  const prev = e.previous ? e.previous.sets : [];
-  let n = 0;
-  const live = S.wkMode === 'live';
-  return `<div class="ex" data-we="${e.id}">
-    <div class="ex-title"><div class="grow"><h3>${esc(e.name)}</h3>
-      <div class="ex-meta">${esc(e.muscle_group)}${e.per_dumbbell && e.tracking === 'weight' ? ' · <b>kg por mancuerna</b>' : ''}${live ? ` · descanso ${e.rest_sec ?? S.profile.default_rest_sec}s` : ''}${e.shoulder_caution ? ' · <span class="warn">cuidado hombro</span>' : ''}</div>
-      ${e.previous ? `<div class="ex-meta">Anterior: ${dShort(e.previous.date)}</div>` : ''}</div>
-      <button class="icon-btn" data-a="we-menu" data-i="${ei}" aria-label="Opciones">${ICON.more}</button></div>
-    ${e.notes ? `<div class="ex-note">${esc(e.notes)}</div>` : ''}
-    <div class="sets"><div class="set-h ${t2}"><span>Serie</span><span>Anterior</span>${cols.map((c) => `<span>${c.h}</span>`).join('')}<span>✓</span></div>
-    ${e.sets.map((s, si) => {
-      const p = prev[si];
-      return `<div class="set-r ${t2} ${s.done ? 'done' : ''}" data-set="${s.id}">
-        <button class="set-n ${s.kind === 'warmup' ? 'w' : ''}" data-a="set-menu" data-i="${ei}" data-si="${si}">${s.kind === 'warmup' ? 'C' : ++n}</button>
-        <button class="prev ${p ? '' : 'none'}" data-a="copy-prev" data-i="${ei}" data-si="${si}">${p ? esc(prevLabel(p, e.tracking)) : '—'}</button>
-        ${cols.map((c) => `<input class="num" inputmode="${c.mode}" enterkeyhint="done" data-f="${c.f}" data-i="${ei}" data-si="${si}" value="${s[c.f] != null ? String(s[c.f]).replace('.', ',') : ''}" placeholder="${p && p[c.f] != null ? String(p[c.f]).replace('.', ',') : '—'}">`).join('')}
-        <button class="check" data-a="toggle-set" data-i="${ei}" data-si="${si}" aria-label="Completar serie">${ICON.check}</button></div>`;
-    }).join('')}</div>
-    <button class="add-set" data-a="add-set" data-i="${ei}">+ Agregar serie</button></div>`;
-}
-
-function drawWorkout() {
-  const w = S.wk;
-  const m = localMetrics();
-  const live = S.wkMode === 'live';
-  const head = live
-    ? `<div class="wk-head"><div class="row between">
-        <button class="icon-btn" data-a="wk-menu" aria-label="Opciones">${ICON.more}</button>
-        <div class="center"><div class="clock" data-clock="${w.started_at}">${clock((Date.now() - new Date(w.started_at)) / 1000)}</div><div class="small muted" id="wk-count">${m.done}/${m.total} series</div></div>
-        <button class="btn sm primary" data-a="finish">Finalizar</button></div>
-        <div class="row between" style="margin-top:6px"><span class="small muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(w.name)}</span><span class="save-state" id="save-state">${Object.keys(Q.pending).length ? 'Pendiente' : 'Guardado ✓'}</span></div>
-        <div class="progress"><i id="wk-progress" style="width:${m.pct}%"></i></div></div>`
-    : `<div class="wk-head"><div class="row between"><a class="icon-btn" href="#/history/${w.id}" aria-label="Volver">${ICON.back}</a>
-        <div class="center"><div style="font-weight:800">Editar entrenamiento</div><div class="small muted" id="wk-count">${m.done}/${m.total} series</div></div>
-        <a class="btn sm primary" href="#/history/${w.id}">Listo</a></div>
-        <div class="row between" style="margin-top:6px"><span></span><span class="save-state" id="save-state">Guardado ✓</span></div>
-        <div class="progress"><i id="wk-progress" style="width:${m.pct}%"></i></div></div>`;
-  const editMeta = live ? '' : `<div class="card" style="margin-bottom:14px">
-      <label class="field" style="margin-top:0"><span>Nombre</span><input class="input" data-wf="name" value="${esc(w.name)}"></label>
-      <div class="row"><label class="field grow"><span>Fecha y hora</span><input class="input" type="datetime-local" data-wf="started_at" value="${toLocalInput(w.started_at)}"></label>
-      <label class="field" style="width:110px"><span>Duración (min)</span><input class="input" inputmode="numeric" data-wf="duration_min" value="${w.duration_sec != null ? Math.round(w.duration_sec / 60) : ''}" placeholder="s/d"></label></div>
-      ${feedbackFields(w)}
-      <button class="btn primary block" style="margin-top:14px" data-a="save-meta">Guardar datos del entrenamiento</button></div>`;
-  app.innerHTML = `${head}${editMeta}
-    ${w.exercises.map(exerciseCard).join('') || '<div class="empty">Agregá un ejercicio para empezar.</div>'}
-    <button class="btn block lg" data-a="add-ex">+ Agregar ejercicio</button>
-    ${live ? `<button class="btn block primary lg" style="margin-top:12px" data-a="finish">Finalizar entrenamiento</button>` : ''}`;
-}
-
+// ---------- Formularios compartidos ----------
 const toLocalInput = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
-function scaleHtml(name, val, from = 0, pain = false) {
+function scaleHtml(name, val, from = 0, pain = false, label = '') {
   const nums = Array.from({ length: 11 - from }, (_, i) => i + from);
-  return `<div class="scale ${from ? 'from1' : ''} ${pain ? 'pain' : ''}" data-scale="${name}" data-val="${val ?? ''}">${nums.map((n) => `<button type="button" class="${val === n ? 'on' : ''}" data-n="${n}">${n}</button>`).join('')}</div>`;
+  return `<div class="scale ${from ? 'from1' : ''} ${pain ? 'pain' : ''}" data-scale="${name}" data-val="${val ?? ''}" role="group" aria-label="${esc(label)}">${nums.map((n) => `<button type="button" class="${val === n ? 'on' : ''}" data-n="${n}" aria-pressed="${val === n}" aria-label="${esc(label)} ${n}">${n}</button>`).join('')}</div>`;
 }
 function feedbackFields(w) {
-  return `<label class="field"><span>Energía (1 = nada, 10 = a full)</span></label>${scaleHtml('energy', w.energy, 1)}
-    <label class="field"><span>Fatiga (1 = fresco, 10 = destruido)</span></label>${scaleHtml('fatigue', w.fatigue, 1)}
-    <label class="field"><span>Molestia de hombro derecho (0 = nada, 10 = máxima)</span></label>${scaleHtml('shoulder_pain', w.shoulder_pain, 0, true)}
+  return `<div class="field"><span>Energía (1 = nada, 10 = a full)</span></div>${scaleHtml('energy', w.energy, 1, false, 'Energía')}
+    <div class="field"><span>Fatiga (1 = fresco, 10 = destruido)</span></div>${scaleHtml('fatigue', w.fatigue, 1, false, 'Fatiga')}
+    <div class="field"><span>Molestia de hombro derecho (0 = nada, 10 = máxima)</span></div>${scaleHtml('shoulder_pain', w.shoulder_pain, 0, true, 'Molestia de hombro')}
     <label class="field"><span>Otras molestias</span><input class="input" data-fb="discomfort" value="${esc(w.discomfort || '')}" placeholder="Ej.: rodilla, codo…"></label>
-    <label class="field"><span>Notas</span><textarea class="input" data-fb="notes" placeholder="Cómo te sentiste, ajustes para la próxima…">${esc(w.notes || '')}</textarea></label>
-    <p class="small muted">Tocá de nuevo un número para dejarlo sin registrar.</p>`;
+    <label class="field"><span>Observaciones generales</span><textarea class="input" data-fb="notes" placeholder="Cómo te sentiste, ajustes para la próxima…">${esc(w.notes || '')}</textarea></label>
+    <p class="small muted">Todo opcional. Tocá de nuevo un número para dejarlo sin registrar.</p>`;
 }
 function readFeedback(root) {
   const out = {};
@@ -718,117 +658,13 @@ function readFeedback(root) {
   $$('[data-fb]', root).forEach((el) => (out[el.dataset.fb] = el.value));
   return out;
 }
-
-async function reloadWorkout(fresh) {
-  S.wk = fresh || (await GET(`/api/workouts/${S.wk.id}`));
-  applyPendingToState();
-  const y = window.scrollY;
-  drawWorkout();
-  window.scrollTo(0, y);
-}
-
-function weMenu(ei) {
-  const e = S.wk.exercises[ei];
-  const ids = S.wk.exercises.map((x) => x.id);
-  const move = async (d) => {
-    const j = ei + d;
-    if (j < 0 || j >= ids.length) return;
-    [ids[ei], ids[j]] = [ids[j], ids[ei]];
-    await Q.flush();
-    reloadWorkout(await POST(`/api/workouts/${S.wk.id}/exercises/order`, { ids }));
-  };
-  const items = [
-    { label: 'Mover arriba', run: () => move(-1) },
-    { label: 'Mover abajo', run: () => move(1) },
-    { label: `Descanso: ${e.rest_sec ?? S.profile.default_rest_sec} s`, run: () => numberSheet('Descanso (segundos)', e.rest_sec ?? S.profile.default_rest_sec, async (v) => reloadWorkout(await PATCH(`/api/workout-exercises/${e.id}`, { rest_sec: v }))) },
-    { label: e.per_dumbbell ? 'Peso total (no por mancuerna)' : 'Peso por mancuerna', run: async () => reloadWorkout(await PATCH(`/api/workout-exercises/${e.id}`, { per_dumbbell: !e.per_dumbbell })) },
-    { label: e.notes ? 'Editar nota' : 'Agregar nota', run: () => textSheet('Nota del ejercicio', e.notes || '', async (v) => reloadWorkout(await PATCH(`/api/workout-exercises/${e.id}`, { notes: v }))) },
-    { label: 'Agregar serie de calentamiento', run: async () => { await Q.flush(); reloadWorkout(await POST(`/api/workout-exercises/${e.id}/sets`, { kind: 'warmup' })); } },
-    { label: 'Quitar ejercicio', danger: true, run: () => confirmSheet(`¿Quitar ${e.name} de este entrenamiento?`, 'Quitar', async () => { await Q.flush(); reloadWorkout(await DEL(`/api/workout-exercises/${e.id}`)); }) },
-  ];
-  if (e.tracking === 'weight' && !e.per_dumbbell) items.splice(3, 1, { label: 'Peso por mancuerna', run: async () => reloadWorkout(await PATCH(`/api/workout-exercises/${e.id}`, { per_dumbbell: true })) });
-  menu(items);
-}
-
-function setMenu(ei, si) {
-  const e = S.wk.exercises[ei];
-  const s = e.sets[si];
-  menu([
-    { label: s.kind === 'warmup' ? 'Marcar como serie efectiva' : 'Marcar como calentamiento', run: () => { s.kind = s.kind === 'warmup' ? 'working' : 'warmup'; Q.add(s.id, { kind: s.kind }, 0); reloadWorkout(S.wk); } },
-    { label: 'Eliminar serie', danger: true, run: async () => { delete Q.pending[s.id]; Q.persist(); await Q.flush(); reloadWorkout(await DEL(`/api/sets/${s.id}`)); } },
-  ]);
-}
-
 function numberSheet(title, val, fn) {
-  const sheet = openSheet(`<h2>${esc(title)}</h2><input class="input" id="v" inputmode="numeric" value="${esc(val ?? '')}"><button class="btn primary block lg" style="margin-top:12px" id="ok">Guardar</button>`);
+  const sheet = openSheet(`<h2>${esc(title)}</h2><label class="field"><span>${esc(title)}</span><input class="input" id="v" inputmode="numeric" value="${esc(val ?? '')}"></label><button type="button" class="btn primary block lg" style="margin-top:12px" id="ok">Guardar</button>`);
   $('#ok', sheet).onclick = () => { const v = $('#v', sheet).value; closeSheet(); fn(v === '' ? null : +v); };
 }
 function textSheet(title, val, fn) {
-  const sheet = openSheet(`<h2>${esc(title)}</h2><textarea class="input" id="v">${esc(val)}</textarea><button class="btn primary block lg" style="margin-top:12px" id="ok">Guardar</button>`);
+  const sheet = openSheet(`<h2>${esc(title)}</h2><label class="field"><span>${esc(title)}</span><textarea class="input" id="v">${esc(val)}</textarea></label><button type="button" class="btn primary block lg" style="margin-top:12px" id="ok">Guardar</button>`);
   $('#ok', sheet).onclick = () => { const v = $('#v', sheet).value; closeSheet(); fn(v); };
-}
-
-function wkMenu() {
-  const w = S.wk;
-  menu([
-    { label: 'Renombrar', run: () => textSheet('Nombre del entrenamiento', w.name, async (v) => { S.wk = await PATCH(`/api/workouts/${w.id}`, { name: v }); reloadWorkout(S.wk); }) },
-    { label: 'Copiar en texto', run: async () => { await Q.flush(); copyText((await GET(`/api/workouts/${w.id}/text`)).text); } },
-    { label: 'Ir al inicio (sigue en curso)', run: () => (location.hash = '#/') },
-    { label: 'Descartar entrenamiento', danger: true, run: () => confirmSheet('¿Descartar este entrenamiento? Se borra todo lo registrado hoy.', 'Descartar', async () => { Q.pending = {}; Q.persist(); Rest.stop(); await DEL(`/api/workouts/${w.id}`); toast('Entrenamiento descartado'); location.hash = '#/'; }) },
-  ]);
-}
-
-function finishSheet() {
-  const m = localMetrics();
-  const sheet = openSheet(`<h2>Finalizar entrenamiento</h2>
-    ${m.done < m.total ? `<p class="warn small">Quedan ${m.total - m.done} series sin marcar. Se guardan como no completadas.</p>` : '<p class="lime small">Todas las series completadas. ¡Bien ahí!</p>'}
-    ${feedbackFields(S.wk)}
-    <button class="btn primary block lg" style="margin-top:16px" id="ok">Guardar y finalizar</button>
-    <button class="btn block" style="margin-top:10px" data-a="close-sheet">Seguir entrenando</button>`);
-  $('#ok', sheet).onclick = async () => {
-    try {
-      await Q.flush();
-      if (Object.keys(Q.pending).length) return toast('Hay cambios sin guardar. Revisá la conexión.', true);
-      const done = await POST(`/api/workouts/${S.wk.id}/finish`, readFeedback(sheet));
-      sessionStorage.setItem(`prs.${done.id}`, JSON.stringify(done.prs || []));
-      Rest.stop();
-      closeSheet();
-      location.hash = `#/summary/${done.id}`;
-    } catch (e) { toast(e.message, true); }
-  };
-}
-
-// ---------- Resumen ----------
-async function renderSummary(id) {
-  const w = await GET(`/api/workouts/${id}`);
-  const m = w.metrics;
-  const prs = JSON.parse(sessionStorage.getItem(`prs.${id}`) || '[]');
-  app.innerHTML = `<div class="hero center" style="margin-top:20px"><div style="font-size:54px">💪</div><div class="eyebrow lime">Entrenamiento completado</div><h2>${esc(w.name)}</h2><div class="muted">${esc(dLong(w.started_at))}</div></div>
-    <div class="stats" style="margin-top:12px">
-      <div class="stat"><b>${dur(m.duration_sec)}</b><span>Duración</span></div>
-      <div class="stat"><b>${statKg(m.volume)}</b><span>Volumen</span></div>
-      <div class="stat"><b>${m.working_done}/${m.working_total}</b><span>Efectivas</span></div></div>
-    ${prs.length ? `<h2>🏆 Récords nuevos</h2><div class="card">${prs.map((p) => `<div class="pr-row"><span>${esc(p.name)}<div class="small muted">${esc(p.type)}</div></span><b class="lime">${nf(p.value)} kg <span class="small muted">(antes ${nf(p.previous)})</span></b></div>`).join('')}</div>` : ''}
-    <h2>Ejercicios</h2>${detailExercises(w)}
-    <button class="btn primary block lg" style="margin-top:16px" data-a="copy-workout" data-id="${w.id}">${ICON.copy} Copiar para ChatGPT</button>
-    <div class="btn-row"><a class="btn" href="#/history/${w.id}">Ver detalle</a><a class="btn" href="#/">Inicio</a></div>`;
-}
-
-function setText(s, e) {
-  if (e.tracking === 'time') return s.duration_sec != null ? `${s.duration_sec} s` : 's/d';
-  if (e.tracking === 'reps') return s.reps != null ? `${s.reps} reps` : 's/d';
-  if (s.weight == null && s.reps == null) return 's/d';
-  const w = s.weight == null ? 's/d' : e.tracking === 'assisted' ? `asist. ${nf(s.weight)} kg` : e.tracking === 'bodyweight' ? (s.weight ? `PC +${nf(s.weight)} kg` : 'PC') : `${nf(s.weight)} kg`;
-  return `${w} × ${s.reps ?? 's/d'}`;
-}
-function detailExercises(w) {
-  return w.exercises.map((e) => {
-    let n = 0;
-    return `<div class="card"><div class="row between"><h3>${esc(e.name)}</h3><span class="small muted">${esc(e.muscle_group)}</span></div>
-      ${e.per_dumbbell && e.tracking === 'weight' ? '<div class="small muted">Peso por mancuerna</div>' : ''}
-      ${e.notes ? `<div class="ex-note" style="margin:8px 0 0">${esc(e.notes)}</div>` : ''}
-      <div style="margin-top:8px">${e.sets.length ? e.sets.map((s) => `<div class="detail-set"><span class="${s.kind === 'warmup' ? 'tag-w' : 'muted'}">${s.kind === 'warmup' ? 'Calentamiento' : `Serie ${++n}`}</span><span>${esc(setText(s, e))}${s.done ? '' : ' <span class="muted small">(no hecha)</span>'}</span></div>`).join('') : '<div class="small muted">Sin series registradas</div>'}</div></div>`;
-  }).join('');
 }
 
 // ---------- Historial ----------
@@ -852,12 +688,13 @@ async function renderHistory() {
   const done = list.filter((w) => w.status === 'done');
   const vol = done.reduce((a, w) => a + w.metrics.volume, 0);
   app.innerHTML = `<div class="top"><div><div class="eyebrow">Registro</div><h1>Historial</h1></div></div>
-    <div class="card"><div class="row between" style="margin-bottom:10px"><button class="icon-btn" data-a="month" data-d="-1">‹</button>
-      <h3 style="text-transform:capitalize">${MONTHS[mo - 1]} ${y}</h3><button class="icon-btn" data-a="month" data-d="1">›</button></div>
+    <div class="card"><div class="row between" style="margin-bottom:10px"><button type="button" class="icon-btn" data-a="month" data-d="-1" aria-label="Mes anterior">‹</button>
+      <h3 style="text-transform:capitalize">${MONTHS[mo - 1]} ${y}</h3><button type="button" class="icon-btn" data-a="month" data-d="1" aria-label="Mes siguiente">›</button></div>
       <div class="cal">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d) => `<div class="h">${d}</div>`).join('')}${cells.join('')}</div></div>
     <div class="stats" style="margin-top:10px"><div class="stat"><b>${done.length}</b><span>Entrenamientos</span></div>
       <div class="stat"><b>${statKg(vol)}</b><span>Volumen</span></div>
       <div class="stat"><b>${done.reduce((a, w) => a + w.metrics.working_done, 0)}</b><span>Series efectivas</span></div></div>
+    <p class="small muted">Solo cuentan entrenamientos finalizados.</p>
     <h2>Entrenamientos</h2>
     ${list.length ? `<div>${list.map(workoutListItem).join('')}</div>` : '<div class="empty">Sin entrenamientos este mes.</div>'}
     <button class="btn block" style="margin-top:14px" data-a="copy-week">${ICON.copy} Copiar semana actual en texto</button>`;
@@ -868,15 +705,17 @@ async function renderDetail(id) {
   const w = await GET(`/api/workouts/${id}`);
   const m = w.metrics;
   const scale = (v) => (v == null ? 's/d' : `${v}/10`);
-  app.innerHTML = `<div class="top"><a class="icon-btn" href="#/history">${ICON.back}</a>
-      <button class="icon-btn" data-a="detail-menu" data-id="${w.id}">${ICON.more}</button></div>
+  app.innerHTML = `<div class="top"><a class="icon-btn" href="#/history" aria-label="Volver al historial">${ICON.back}</a>
+      <button type="button" class="icon-btn" data-a="detail-menu" data-id="${w.id}" aria-label="Opciones del entrenamiento">${ICON.more}</button></div>
     <div class="eyebrow">${esc(dLong(w.started_at))} · ${new Date(w.started_at).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</div>
     <h1>${esc(w.name)}</h1>
-    ${w.status === 'active' ? '<a class="btn primary block" style="margin-top:12px" href="#/workout">Continuar entrenamiento</a>' : ''}
+    ${w.plan ? `<div class="small muted">${esc(w.plan.plan_name)} · Semana ${w.plan.week} · Día ${w.plan.day}</div>` : w.source === 'seed' ? '<div class="small muted">Registro histórico (sin planificación asociada)</div>' : ''}
+    ${w.status === 'active' ? '<p class="small muted">En curso: todavía no cuenta como realizado.</p><a class="btn primary block" style="margin-top:12px" href="#/workout">Continuar entrenamiento</a>' : ''}
     <div class="stats" style="margin-top:14px">
       <div class="stat"><b>${dur(m.duration_sec)}</b><span>Duración</span></div>
       <div class="stat"><b>${statKg(m.volume)}</b><span>Volumen</span></div>
-      <div class="stat"><b>${m.sets_done}/${m.sets_total}</b><span>Series hechas</span></div></div>
+      <div class="stat"><b>${w.status === 'done' ? m.sets_done : '—'}</b><span>Series realizadas${m.sets_skipped && w.status === 'done' ? ` · ${m.sets_skipped} omitidas` : ''}</span></div></div>
+    ${w.changes && w.changes.length ? `<h2>Cambios respecto al plan</h2><div class="card"><ul class="plain">${w.changes.map((c) => `<li>${esc(c.text)}</li>`).join('')}</ul></div>` : ''}
     <div class="card" style="margin-top:12px"><div class="row between"><span class="muted">Energía</span><b>${scale(w.energy)}</b></div>
       <div class="row between" style="margin-top:6px"><span class="muted">Fatiga</span><b>${scale(w.fatigue)}</b></div>
       <div class="row between" style="margin-top:6px"><span class="muted">Molestia hombro</span><b class="${w.shoulder_pain >= 5 ? 'warn' : ''}">${scale(w.shoulder_pain)}</b></div>
@@ -884,7 +723,7 @@ async function renderDetail(id) {
       ${w.notes ? `<div style="margin-top:10px"><span class="muted small">Notas</span><div style="white-space:pre-wrap">${esc(w.notes)}</div></div>` : ''}
       ${m.unknown_sets ? `<div class="small muted" style="margin-top:10px">${m.unknown_sets} series sin peso ni reps registrados (s/d).</div>` : ''}</div>
     <h2>Ejercicios</h2>${detailExercises(w) || '<div class="empty">Sin ejercicios</div>'}
-    <div class="btn-row"><a class="btn" href="#/edit/${w.id}">Editar</a><button class="btn primary" data-a="copy-workout" data-id="${w.id}">${ICON.copy} Copiar</button></div>`;
+    <div class="btn-row"><a class="btn" href="#/edit/${w.id}">Editar</a><button type="button" class="btn primary" data-a="copy-workout" data-id="${w.id}">${ICON.copy} Copiar</button></div>`;
 }
 
 // ---------- Estadísticas ----------
@@ -912,7 +751,7 @@ function mkChart(el, cfg) {
 }
 
 async function renderStats() {
-  const [ov, exs, prs, profile] = await Promise.all([GET('/api/stats/overview?weeks=12'), GET('/api/stats/exercises'), GET('/api/stats/prs'), GET('/api/profile'), loadChart()]);
+  const [ov, exs, prs, profile, ps] = await Promise.all([GET('/api/stats/overview?weeks=12'), GET('/api/stats/exercises'), GET('/api/stats/prs'), GET('/api/profile'), GET('/api/stats/plan?weeks=8'), loadChart()]);
   S.profile = profile;
   chartDefaults();
   const t = ov.totals;
@@ -921,6 +760,7 @@ async function renderStats() {
     <div class="stats"><div class="stat"><b>${t.workouts}</b><span>Entrenamientos</span></div>
       <div class="stat"><b>${nf(freqAvg)}</b><span>Por semana (4 sem)</span></div>
       <div class="stat"><b>${t.avg_minutes != null ? `${t.avg_minutes}′` : '—'}</b><span>Duración media</span></div></div>
+    ${planStatsHtml(ps)}
     <h2>Evolución por ejercicio</h2>
     <div class="card">${exs.length ? `<select class="input" id="exsel">${exs.map((e) => `<option value="${e.id}">${esc(e.name)} (${e.sessions})</option>`).join('')}</select>
       <div class="chart-box" style="margin-top:12px"><canvas id="c-ex"></canvas></div><div id="ex-prs" style="margin-top:10px"></div>` : '<div class="empty">Todavía no hay series con peso registrado.</div>'}</div>
@@ -929,6 +769,8 @@ async function renderStats() {
     <h2>Series por grupo muscular</h2><div class="card">${ov.muscle_sets_4w.length ? `<div class="chart-box" style="height:${Math.max(160, ov.muscle_sets_4w.length * 34)}px"><canvas id="c-mus"></canvas></div>` : '<div class="empty">Sin datos</div>'}<p class="small muted">Series efectivas completadas en las últimas 4 semanas.</p></div>
     <div class="row between"><h2>Peso corporal</h2><button class="btn sm" data-a="bw-add">Registrar</button></div>
     <div class="card">${ov.body_weights.length ? `<div class="chart-box" style="height:180px"><canvas id="c-bw"></canvas></div>` : '<div class="empty">Sin registros</div>'}</div>
+    <h2>Energía, fatiga y hombro</h2><div class="card">${ps.wellbeing.length ? '<div class="chart-box" style="height:200px"><canvas id="c-well"></canvas></div>' : '<div class="empty">Sin registros</div>'}<p class="small muted">Valores opcionales al finalizar cada entrenamiento.</p></div>
+    <h2>Comparación entre semanas</h2>${weeklyTable(ps.weekly)}
     <h2>Récords personales</h2>
     <div class="card">${prs.length ? prs.map((p) => `<div class="pr-row"><span>${esc(p.name)}<div class="small muted">${esc(p.muscle_group)}${p.per_dumbbell ? ' · por mancuerna' : ''}</div></span>
       <span style="text-align:right">${p.max_weight ? `<b class="lime">${nf(p.max_weight.value)} kg × ${p.max_weight.reps ?? '?'}</b><div class="small muted">1RM est. ${p.e1rm ? nf(p.e1rm.value) : '—'} · ${dShort(p.max_weight.date)}</div>` : p.max_duration ? `<b class="lime">${p.max_duration.value} s</b>` : p.max_reps ? `<b class="lime">${p.max_reps.value} reps</b>` : '—'}</span></div>`).join('') : '<div class="empty">Sin récords todavía</div>'}</div>`;
@@ -940,6 +782,13 @@ async function renderStats() {
   ] }, options: { scales: { y: { beginAtZero: true, suggestedMax: target + 1, ticks: { stepSize: 1 } } } } });
   mkChart($('#c-mus'), { type: 'bar', data: { labels: ov.muscle_sets_4w.map((m) => m.group), datasets: [{ data: ov.muscle_sets_4w.map((m) => m.sets), backgroundColor: LIME, borderRadius: 6 }] }, options: { indexAxis: 'y', scales: { x: { beginAtZero: true, ticks: { stepSize: 1 } } } } });
   mkChart($('#c-bw'), { type: 'line', data: { labels: ov.body_weights.map((b) => dShort(b.date + 'T12:00:00')), datasets: [{ data: ov.body_weights.map((b) => b.weight_kg), borderColor: LIME, backgroundColor: LIME, tension: 0.3, pointRadius: 4 }] }, options: { scales: { y: { suggestedMin: Math.min(...ov.body_weights.map((b) => b.weight_kg)) - 2, suggestedMax: Math.max(...ov.body_weights.map((b) => b.weight_kg)) + 2 } } } });
+
+  const wb = ps.wellbeing.slice(-30);
+  mkChart($('#c-well'), { type: 'line', data: { labels: wb.map((x) => dShort(x.date + 'T12:00:00')), datasets: [
+    { label: 'Energía', data: wb.map((x) => x.energy), borderColor: LIME, backgroundColor: LIME },
+    { label: 'Fatiga', data: wb.map((x) => x.fatigue), borderColor: '#0a84ff', backgroundColor: '#0a84ff' },
+    { label: 'Hombro', data: wb.map((x) => x.shoulder_pain), borderColor: '#ff6b35', backgroundColor: '#ff6b35' },
+  ].map((d) => ({ ...d, tension: 0.3, pointRadius: 3, spanGaps: true })) }, options: { plugins: { legend: { display: true, labels: { boxWidth: 10 } } }, scales: { y: { min: 0, max: 10 } } } });
 
   const sel = $('#exsel');
   if (sel) {
@@ -970,44 +819,63 @@ async function renderStats() {
   }
 }
 
+// Bloques de estadísticas del plan (solo entrenamientos finalizados).
+function planStatsHtml(ps) {
+  const ap = ps.active_plan;
+  const sv = ps.sets_vs_planned;
+  const list = (rows, fmt) => rows.length ? rows.map(fmt).join('') : '<div class="small muted">Nada para mostrar todavía.</div>';
+  return `<h2>Cumplimiento del plan</h2>
+    ${ap ? `<div class="card"><div class="row between"><h3>${esc(ap.name)}</h3><span class="chip">${esc({ active: 'Activo', completed: 'Completado', archived: 'Archivado', draft: 'Borrador' }[ap.status] || ap.status)}</span></div>
+      <div class="stats tight" style="margin-top:8px"><div class="stat"><b>${ap.completed}/${ap.planned_workouts - ap.replaced}</b><span>Completados</span></div>
+      <div class="stat"><b>${ap.skipped}</b><span>Saltados</span></div><div class="stat"><b>${ap.compliance_pct != null ? `${ap.compliance_pct}%` : '—'}</b><span>Cumplimiento</span></div></div>
+      <div class="progress"><i style="width:${ap.progress_pct}%"></i></div></div>` : '<div class="card muted">Todavía no hay un plan activo.</div>'}
+    <div class="card" style="margin-top:10px"><div class="pr-row"><span class="muted">Series planificadas realizadas</span><b>${sv.planned ? `${sv.planned_done}/${sv.planned} (${sv.pct}%)` : '—'}</b></div>
+      <div class="pr-row"><span class="muted">Series planificadas omitidas</span><b>${sv.planned_skipped}</b></div>
+      <div class="pr-row"><span class="muted">Series agregadas fuera del plan</span><b>${sv.added_done}</b></div></div>
+    <h2>Omitidos con frecuencia</h2><div class="card">${list(ps.frequently_skipped, (x) => `<div class="pr-row"><span>${esc(x.name)}</span><span class="muted small">${x.full ? `${x.full} completo · ` : ''}${x.skipped_sets} series</span></div>`)}</div>
+    <h2>Extras frecuentes</h2><div class="card">${list(ps.frequent_extras, (x) => `<div class="pr-row"><span>${esc(x.name)}</span><b>${x.times}×</b></div>`)}</div>
+    <h2>Planificado vs. realizado (carga)</h2><div class="card">${list(ps.planned_vs_actual.slice(0, 10), (x) => `<div class="pr-row"><span>${esc(x.name)}<div class="small muted">${x.sets} series · ${x.above} arriba · ${x.equal} igual · ${x.below} abajo</div></span><b class="${x.avg_diff_kg > 0 ? 'accent' : x.avg_diff_kg < 0 ? 'warn' : ''}">${x.avg_diff_kg > 0 ? '+' : ''}${nf(x.avg_diff_kg)} kg</b></div>`)}</div>
+    <h2>Volumen por grupo muscular <span class="small muted">(${ps.weeks} sem)</span></h2><div class="card">${list(ps.muscle_volume, (x) => `<div class="pr-row"><span>${esc(x.group)}</span><span><b>${x.working_sets}</b> <span class="small muted">series · ${bigKg(x.volume)}</span></span></div>`)}</div>`;
+}
+function weeklyTable(weeks) {
+  const rows = weeks.filter((w) => w.workouts || w.volume);
+  if (!rows.length) return '<div class="card muted">Sin datos.</div>';
+  const v = (x) => (x == null ? '—' : nf(x));
+  return `<div class="card table-wrap"><table class="tbl"><caption class="sr-only">Comparación entre semanas</caption><thead><tr><th scope="col">Semana</th><th scope="col">Entr.</th><th scope="col">Series</th><th scope="col">Omit.</th><th scope="col">Volumen</th><th scope="col">En.</th><th scope="col">Fat.</th><th scope="col">Hom.</th></tr></thead>
+    <tbody>${rows.map((w) => `<tr><th scope="row">${w.label}</th><td>${w.workouts}</td><td>${w.working_sets}</td><td>${w.skipped_sets}</td><td>${bigKg(w.volume)}</td><td>${v(w.energy_avg)}</td><td>${v(w.fatigue_avg)}</td><td>${v(w.shoulder_pain_avg)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
 // ---------- Más ----------
 async function renderMore() {
   await ensureMeta();
-  const [p, bws] = await Promise.all([GET('/api/profile'), GET('/api/bodyweights')]);
+  const [p, bws, active] = await Promise.all([GET('/api/profile'), GET('/api/bodyweights'), GET('/api/workouts/active')]);
   S.profile = p;
-  const f = (k, label, extra = '') => `<label class="field"><span>${label}</span><input class="input" data-p="${k}" value="${esc(p[k] ?? '')}" ${extra}></label>`;
-  app.innerHTML = `<div class="top"><div><div class="eyebrow">Ajustes</div><h1>Más</h1></div></div>
+  app.innerHTML = `<header class="top"><div><div class="eyebrow">Ajustes y datos</div><h1>Más</h1></div></header>
+    <nav class="menu" aria-label="Secciones">
+      <a href="#/plans">Planes</a>
+      <a href="#/ai"><b>Análisis con IA</b> <span class="muted small">· copiar contexto para ChatGPT</span></a>
+      <a href="#/profile">Perfil deportivo</a>
+      <a href="#/routines">Rutinas (plantillas)</a>
+      <a href="#/exercises">Catálogo de ejercicios</a>
+    </nav>
     <h2>Entrenamiento</h2>
-    <div class="card"><label class="switch"><span>Descanso automático al completar serie</span><input type="checkbox" id="autorest" ${p.auto_rest ? 'checked' : ''}></label>
-      ${f('default_rest_sec', 'Descanso por defecto (segundos)', 'inputmode="numeric"')}
-      <p class="small muted">Cada ejercicio puede tener su propio descanso (en la rutina o desde ⋯ durante el entrenamiento).</p></div>
+    <div class="card"><label class="field" style="margin-top:0"><span>Descanso por defecto (segundos)</span><input class="input" id="defrest" inputmode="numeric" value="${esc(p.default_rest_sec ?? '')}"></label>
+      <p class="small muted">El temporizador es opcional: se inicia solo si tocás “Descanso” en un ejercicio.</p>
+      <button type="button" class="btn block" data-a="save-rest">Guardar</button></div>
     <h2>Datos</h2>
     <div class="menu">
-      <button data-a="go" data-to="#/import">Importar rutinas desde JSON</button>
-      <button data-a="go" data-to="#/format">Formato JSON para ChatGPT</button>
-      <button data-a="download" data-url="/api/export">Exportar todos los datos (JSON)</button>
-      <button data-a="download" data-url="/api/export/routines">Exportar rutinas (JSON)</button>
-      <button data-a="copy-week">Copiar semana actual en texto</button>
+      <a href="#/plans/import">Importar plan (JSON)</a>
+      <a href="#/import">Importar rutinas (formato anterior)</a>
+      <a href="#/format">Formato JSON de rutinas</a>
+      <button type="button" data-a="download" data-url="/api/export">Backup completo (JSON)</button>
+      <button type="button" data-a="download" data-url="/api/export/routines">Exportar rutinas (JSON)</button>
+      <button type="button" data-a="copy-week">Copiar semana actual en texto</button>
     </div>
-    <h2>Catálogo</h2>
-    <div class="menu"><button data-a="go" data-to="#/exercises">Ejercicios por grupo muscular</button></div>
-    <div class="row between"><h2>Peso corporal</h2><button class="btn sm" data-a="bw-add">Registrar</button></div>
-    <div>${bws.length ? bws.slice(0, 8).map((b) => `<div class="list-item"><span class="grow">${b.date.split('-').reverse().join('/')}</span><b>${nf(b.weight_kg)} kg</b><button class="icon-btn" data-a="bw-del" data-id="${b.id}" aria-label="Borrar">✕</button></div>`).join('') : '<div class="empty">Sin registros</div>'}</div>
-    <h2>Perfil</h2>
-    <div class="card">
-      ${f('name', 'Nombre')}
-      <div class="row">${f('age', 'Edad', 'inputmode="numeric"').replace('class="field"', 'class="field grow"')}${f('height_cm', 'Altura (cm)', 'inputmode="decimal"').replace('class="field"', 'class="field grow"')}</div>
-      ${f('goal', 'Objetivo')}
-      <div class="row">${f('frequency_per_week', 'Días por semana', 'inputmode="numeric"').replace('class="field"', 'class="field grow"')}${f('session_minutes', 'Duración (min)').replace('class="field"', 'class="field grow"')}</div>
-      ${f('schedule', 'Horario')}
-      ${f('complementary', 'Actividad complementaria')}
-      ${f('injuries', 'Lesiones')}
-      ${f('restrictions', 'Restricciones')}
-      <label class="field"><span>Notas</span><textarea class="input" data-p="notes">${esc(p.notes || '')}</textarea></label>
-      <button class="btn primary block" style="margin-top:14px" data-a="save-profile">Guardar perfil</button></div>
-    <button class="btn danger block" style="margin-top:24px" data-a="logout">Cerrar sesión</button>
-    <p class="small muted center">Gym Fer · datos en SQLite en tu servidor.</p>`;
-  livePill(await GET('/api/workouts/active'));
+    <div class="row between"><h2>Peso corporal</h2><button type="button" class="btn sm" data-a="bw-add">Registrar</button></div>
+    <div>${bws.length ? bws.slice(0, 8).map((b) => `<div class="list-item"><span class="grow">${b.date.split('-').reverse().join('/')}</span><b>${nf(b.weight_kg)} kg</b><button type="button" class="icon-btn" data-a="bw-del" data-id="${b.id}" aria-label="Borrar registro del ${b.date}">✕</button></div>`).join('') : '<div class="empty">Sin registros</div>'}</div>
+    <button type="button" class="btn danger block" style="margin-top:24px" data-a="logout">Cerrar sesión</button>
+    <p class="small muted center">Gym Fer · datos en SQLite en tu servidor · hora de Argentina.</p>`;
+  livePill(active);
 }
 
 async function renderExercises() {
@@ -1066,7 +934,8 @@ async function importRun(dry) {
 const actions = {
   'close-sheet': () => closeSheet(),
   reload: () => location.reload(),
-  start: (el) => startWorkout(el.dataset.id ? +el.dataset.id : null),
+  start: (el) => startWorkout(el.dataset.id ? { routine_id: +el.dataset.id } : {}),
+  'start-pw': (el) => startWorkout({ plan_workout_id: +el.dataset.id }),
   'bw-add': () => bodyWeightSheet(),
   'bw-del': async (el) => { await DEL(`/api/bodyweights/${el.dataset.id}`); route(); },
   'routine-new': () => routineNew(),
@@ -1098,55 +967,6 @@ const actions = {
   'rs-del': (el) => { S.routine.exercises[+el.dataset.i].sets.splice(+el.dataset.si, 1); drawRoutine(); routineSaveSoon(); },
   'rs-kind': (el) => { const s = S.routine.exercises[+el.dataset.i].sets[+el.dataset.si]; s.kind = s.kind === 'warmup' ? 'working' : 'warmup'; drawRoutine(); routineSaveSoon(); },
 
-  'toggle-set': (el) => {
-    Rest.unlockAudio();
-    const e = S.wk.exercises[+el.dataset.i];
-    const s = e.sets[+el.dataset.si];
-    // Tomar lo que está escrito (incluye valores sin blur todavía).
-    const row = el.closest('.set-r');
-    $$('.num', row).forEach((inp) => (s[inp.dataset.f] = parseNum(inp.value)));
-    s.done = s.done ? 0 : 1;
-    row.classList.toggle('done', !!s.done);
-    Q.add(s.id, { done: !!s.done, weight: s.weight, reps: s.reps, duration_sec: s.duration_sec }, 0);
-    updateProgress();
-    vibrate(15);
-    if (s.done && S.wkMode === 'live' && S.profile.auto_rest) {
-      Rest.start(e.rest_sec ?? S.profile.default_rest_sec, e.name);
-    }
-  },
-  'copy-prev': (el) => {
-    const e = S.wk.exercises[+el.dataset.i];
-    const si = +el.dataset.si;
-    const p = e.previous && e.previous.sets[si];
-    if (!p) return;
-    const s = e.sets[si];
-    const fields = {};
-    ['weight', 'reps', 'duration_sec'].forEach((f) => { if (p[f] != null) { s[f] = p[f]; fields[f] = p[f]; } });
-    if (!Object.keys(fields).length) return;
-    const row = el.closest('.set-r');
-    $$('.num', row).forEach((inp) => (inp.value = s[inp.dataset.f] != null ? String(s[inp.dataset.f]).replace('.', ',') : ''));
-    Q.add(s.id, fields, 0);
-    vibrate(8);
-  },
-  'set-menu': (el) => setMenu(+el.dataset.i, +el.dataset.si),
-  'add-set': async (el) => { await Q.flush(); reloadWorkout(await POST(`/api/workout-exercises/${S.wk.exercises[+el.dataset.i].id}/sets`)); },
-  'we-menu': (el) => weMenu(+el.dataset.i),
-  'add-ex': () => pickExercise(async (id) => {
-    await Q.flush();
-    await reloadWorkout(await POST(`/api/workouts/${S.wk.id}/exercises`, { exercise_id: id }));
-    setTimeout(() => window.scrollTo(0, document.body.scrollHeight), 50);
-  }),
-  'wk-menu': () => wkMenu(),
-  finish: () => finishSheet(),
-  'save-meta': async () => {
-    const body = readFeedback(app);
-    $$('[data-wf]', app).forEach((el) => {
-      if (el.dataset.wf === 'duration_min') body.duration_sec = el.value === '' ? null : Math.round(parseNum(el.value) * 60);
-      else if (el.dataset.wf === 'started_at') body.started_at = el.value ? new Date(el.value).toISOString() : undefined;
-      else body[el.dataset.wf] = el.value;
-    });
-    try { await Q.flush(); S.wk = await PATCH(`/api/workouts/${S.wk.id}`, body); toast('Guardado'); } catch (e) { toast(e.message, true); }
-  },
   'rest-add': (el) => Rest.add(+el.dataset.d),
   'rest-stop': () => Rest.stop(),
   'copy-workout': async (el) => { const { text } = await GET(`/api/workouts/${el.dataset.id}/text`); shareOrCopy(text, 'Entrenamiento'); },
@@ -1164,16 +984,13 @@ const actions = {
     menu([
       { label: 'Editar entrenamiento', run: () => (location.hash = `#/edit/${id}`) },
       { label: 'Copiar en texto', run: async () => copyText((await GET(`/api/workouts/${id}/text`)).text) },
-      { label: 'Eliminar entrenamiento', danger: true, run: () => confirmSheet('¿Eliminar este entrenamiento del historial? No se puede deshacer.', 'Eliminar', async () => { await DEL(`/api/workouts/${id}`); toast('Eliminado'); location.hash = '#/history'; }) },
+      { label: 'Eliminar entrenamiento', danger: true, run: () => confirmSheet('¿Eliminar este entrenamiento del historial? No se puede deshacer. Si era de un plan, vuelve a quedar pendiente.', 'Eliminar', async () => { await DEL(`/api/workouts/${id}`); toast('Eliminado'); location.hash = '#/history'; }) },
     ]);
   },
   go: (el) => (location.hash = el.dataset.to),
   download: (el) => { const a = document.createElement('a'); a.href = el.dataset.url; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); },
-  'save-profile': async () => {
-    const body = {};
-    $$('[data-p]', app).forEach((el) => (body[el.dataset.p] = el.value));
-    body.auto_rest = $('#autorest').checked;
-    try { S.profile = await PUT('/api/profile', body); toast('Perfil guardado'); } catch (e) { toast(e.message, true); }
+  'save-rest': async () => {
+    try { S.profile = await PUT('/api/profile', { default_rest_sec: $('#defrest').value }); toast('Guardado'); } catch (e) { toast(e.message, true); }
   },
   logout: async () => { await POST('/api/logout'); renderLogin(); },
   'ex-new': () => exerciseForm(null, '', () => renderExercises()),
@@ -1206,6 +1023,9 @@ document.addEventListener('click', (ev) => {
   Promise.resolve(fn(el, ev)).catch((e) => { if (e.message !== 'No autenticado') toast(e.message, true); });
 });
 
+// Todos los formularios se manejan con JS: un Enter nunca recarga la página.
+document.addEventListener('submit', (ev) => ev.preventDefault());
+
 // Escalas 0-10: tocar selecciona, tocar de nuevo deja sin registrar.
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-scale] button');
@@ -1218,14 +1038,6 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('input', (ev) => {
   const el = ev.target;
-  // Series del entrenamiento: guardado automático.
-  if (el.matches('.num[data-f]') && S.wk) {
-    const s = S.wk.exercises[+el.dataset.i].sets[+el.dataset.si];
-    const v = parseNum(el.value);
-    s[el.dataset.f] = el.dataset.f === 'weight' ? v : v == null ? null : Math.round(v);
-    Q.add(s.id, { [el.dataset.f]: s[el.dataset.f] });
-    return;
-  }
   // Editor de rutina.
   if (S.routine && location.hash.startsWith('#/routine/')) {
     if (el.dataset.r) {
@@ -1256,7 +1068,7 @@ document.addEventListener('keydown', (ev) => {
 });
 
 // ---------- Arranque ----------
-(async function boot() {
+document.addEventListener('DOMContentLoaded', async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   try {
     const me = await GET('/api/me');
@@ -1272,6 +1084,6 @@ document.addEventListener('keydown', (ev) => {
     }
     route();
   } catch (e) {
-    if (e.message !== 'No autenticado') app.innerHTML = `<div class="empty"><p>Sin conexión con el servidor.</p><button class="btn primary" data-a="reload">Reintentar</button></div>`;
+    if (e.message !== 'No autenticado') app.innerHTML = `<div class="empty" role="alert"><p>Sin conexión con el servidor.</p><button type="button" class="btn primary" data-a="reload">Reintentar</button></div>`;
   }
-})();
+});
